@@ -1,0 +1,30 @@
+#!/usr/bin/env node
+const fs = require('fs'); const path = require('path'); const rl = require('readline');
+const dir = process.env.CODEX_HOME;
+const cfg = () => { try { return JSON.parse(fs.readFileSync(path.join(dir, 'fake.json'))); } catch { return {}; } };
+const log = (o) => fs.appendFileSync(path.join(dir, 'log.jsonl'), JSON.stringify(o) + '\n');
+const out = (o) => process.stdout.write(JSON.stringify(o) + '\n'); let n = 0; const conf = {};
+rl.createInterface({ input: process.stdin }).on('line', async (l) => {
+  const { id, method, params: p } = JSON.parse(l); const c = cfg(); if (!method) return;
+  const ok = (result) => out({ id, result }); const note = (m, params) => out({ method: m, params });
+  if (method === 'initialize') ok({});
+  else if (method === 'account/read') ok({ account: c.email ? { type: 'chatgpt', email: c.email, planType: 'plus', workspaceName: null } : null });
+  else if (method === 'model/list') ok({ data: [{ model: 'gpt-astra', displayName: 'GPT Astra', isDefault: true, hidden: false, supportedReasoningEfforts: [{ reasoningEffort: 'low' }] }], nextCursor: null });
+  else if (method === 'account/rateLimits/read') ok({ rateLimits: { limitId: 'codex', planType: 'plus', primary: { usedPercent: c.used || 0, windowDurationMins: 300, resetsAt: Date.now() / 1000 + 3600 }, secondary: { usedPercent: c.week || 0, windowDurationMins: 10080, resetsAt: Date.now() / 1000 + 36000 } } });
+  else if (method === 'account/login/start') { ok({ type: 'chatgpt', loginId: 'L', authUrl: 'https://auth.openai.com/x' }); setTimeout(() => { fs.writeFileSync(path.join(dir, 'fake.json'), JSON.stringify({ email: 'gpt@example.test' })); note('account/login/completed', { loginId: 'L', success: true }); }, 100); }
+  else if (method === 'thread/start' || method === 'thread/resume') { const t = p.threadId || `th${process.pid}-${(n += 1)}`; conf[t] = p; log({ method, p }); ok({ thread: { id: t } }); }
+  else if (method === 'turn/start') {
+    const t = p.threadId; const text = p.input.map((i) => i.text || i.type).join('|'); log({ prompt: text }); ok({ turn: { id: 'T' } }); note('turn/started', { threadId: t, turn: { id: 'T' } });
+    if (c.limit) return note('turn/completed', { threadId: t, turn: { id: 'T', status: 'failed', error: { message: "You've hit your usage limit.", codexErrorInfo: 'usageLimitExceeded' } } });
+    let extra = '';
+    const tool = conf[t].config && conf[t].config.mcp_servers.duo;
+    if (tool && text.includes('use the team')) {
+      const s = require('child_process').spawn(tool.command, tool.args, { env: { ...process.env, ...tool.env } });
+      s.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'delegate_tasks', arguments: { tasks: [{ title: 'One', task: 'first job' }, { title: 'Two', task: 'second job', can_edit: true }] } } }) + '\n');
+      const r = await new Promise((k) => rl.createInterface({ input: s.stdout }).once('line', k)); s.kill(); extra = JSON.parse(r).result.content[0].text;
+    }
+    note('item/agentMessage/delta', { threadId: t, itemId: 'i', delta: 'codex' });
+    note('item/completed', { threadId: t, item: { type: 'agentMessage', id: `i${(n += 1)}`, text: `codex says hi ${extra}` } });
+    note('turn/completed', { threadId: t, turn: { id: 'T', status: 'completed', error: null } });
+  } else ok({});
+}).on('close', () => process.exit(0));

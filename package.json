@@ -1,0 +1,20 @@
+{
+  "name": "duo",
+  "productName": "Duo",
+  "version": "0.1.0",
+  "private": true,
+  "description": "All your Claude and ChatGPT plans in one coding app",
+  "main": "src/main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test --test-concurrency=8 test/*.test.js",
+    "app": "bash scripts/build-app.sh"
+  },
+  "devDependencies": {
+    "electron": "^45.8.2"
+  },
+  "dependencies": {
+    "dompurify": "^3.5.2",
+    "marked": "^18.4.4"
+  }
+}

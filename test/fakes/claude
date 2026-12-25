@@ -1,0 +1,59 @@
+#!/usr/bin/env node
+// Stand-in for the real `claude`: same JSON stream, behaviour set by fake.json in the account folder.
+const fs = require('fs'); const path = require('path'); const rl = require('readline');
+const dir = process.env.CLAUDE_CONFIG_DIR; const argv = process.argv.slice(2);
+const cfg = () => { try { return JSON.parse(fs.readFileSync(path.join(dir, 'fake.json'))); } catch { return {}; } };
+const log = (o) => fs.appendFileSync(path.join(dir, 'log.jsonl'), JSON.stringify(o) + '\n');
+const arg = (n) => { const i = argv.indexOf(n); return i < 0 ? null : argv[i + 1]; };
+if (argv[0] === 'auth') {
+  if (argv[1] === 'logout') { log({ logout: true }); process.exit(0); }
+  require('child_process').execFileSync(process.env.BROWSER, ['https://claude.com/cai/oauth/authorize?redirect_uri=http%3A%2F%2Flocalhost']);
+  process.stdout.write("If the browser didn't open, visit: https://claude.com/cai/oauth/authorize?manual=1\nPaste code here if prompted > ");
+  process.stdin.on('data', (d) => { if (String(d).trim() === 'good') { fs.writeFileSync(path.join(dir, 'fake.json'), JSON.stringify({ email: 'new@example.test' })); process.exit(0); } console.log('Invalid code'); process.exit(1); });
+  return;
+}
+const out = (o) => process.stdout.write(JSON.stringify(o) + '\n');
+const sid = arg('--resume') || require('crypto').randomUUID();
+const hist = path.join(dir, 'projects', `${sid}.jsonl`);
+log({ start: true, argv, env: Object.keys(process.env).filter((k) => /ANTHROPIC|OPENAI/.test(k)) });
+let n = 0; let pending = null;
+const ok = (id, response) => out({ type: 'control_response', response: { subtype: 'success', request_id: id, response } });
+const result = (x) => out({ type: 'result', subtype: 'success', is_error: false, session_id: sid, result: '', ...x });
+const say = (text, extra = {}) => { const id = `m${process.pid}-${(n += 1)}`; out({ type: 'stream_event', event: { type: 'message_start', message: { id } }, parent_tool_use_id: null }); out({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } }, parent_tool_use_id: null }); out({ type: 'assistant', parent_tool_use_id: null, message: { id, content: [{ type: 'text', text }] }, ...extra }); };
+const limit = () => { out({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: 'five_hour', resetsAt: Math.floor(Date.now() / 1000) + 3600, unifiedWindows: { five_hour: { utilization: 1, resetsAt: Math.floor(Date.now() / 1000) + 3600 } } } }); out({ type: 'assistant', parent_tool_use_id: null, message: { id: 'x', content: [{ type: 'text', text: "You've hit your session limit" }] }, error: 'rate_limit', is_api_error_message: true }); result({ is_error: true, result: "You've hit your session limit" }); };
+rl.createInterface({ input: process.stdin }).on('line', (l) => {
+  const m = JSON.parse(l); const c = cfg();
+  if (m.type === 'control_request') {
+    const s = m.request.subtype;
+    if (s === 'initialize') ok(m.request_id, { account: c.email ? { email: c.email, subscriptionType: 'pro' } : { tokenSource: 'none' }, models: [{ value: 'default', resolvedModel: 'claude-opus' }, { value: 'opus', resolvedModel: 'claude-opus', displayName: 'Opus', description: 'Opus 9 · x', supportedEffortLevels: ['low', 'high'] }, { value: 'fable', resolvedModel: 'claude-fable', displayName: 'Fable', description: 'Fable 9 · x', supportedEffortLevels: ['low', 'high'] }] });
+    else if (s === 'get_usage') ok(m.request_id, { subscription_type: c.email ? 'pro' : null, rate_limits_available: !!c.email, rate_limits: c.email ? { five_hour: { utilization: c.used || 0, resets_at: new Date(Date.now() + 36e5).toISOString() }, seven_day: { utilization: c.week || 0, resets_at: new Date(Date.now() + 36e6).toISOString() } } : null });
+    else if (s === 'interrupt') { process.emit('stopLong'); ok(m.request_id, {}); result({ is_error: true, subtype: 'error_during_execution' }); }
+    return;
+  }
+  if (m.type === 'control_response') { log({ answer: m.response.response }); const f = pending; pending = null; f(m.response.response); return; }
+  const text = m.message.content.map((b) => b.text || `[${b.type}]`).join('|');
+  const old = fs.existsSync(hist) ? fs.readFileSync(hist, 'utf8').trim().split('\n').length : 0;
+  if (arg('--resume') && (!old || c.badResume)) { out({ type: 'result', subtype: 'error_during_execution', is_error: true, errors: [`No conversation found with session ID: ${sid}`] }); process.exit(1); }
+  fs.mkdirSync(path.dirname(hist), { recursive: true }); fs.appendFileSync(hist, JSON.stringify(text) + '\n');
+  log({ prompt: text, old, model: arg('--model'), base: process.env.ANTHROPIC_BASE_URL, room: process.env.CLAUDE_CODE_MAX_CONTEXT_TOKENS });
+  out({ type: 'system', subtype: 'init', session_id: sid });
+  if (c.auth) { out({ type: 'assistant', parent_tool_use_id: null, message: { id: 'x', content: [{ type: 'text', text: 'Not logged in' }] }, error: 'authentication_failed' }); result({ is_error: true }); return; }
+  if (c.partial) { out({ type: 'assistant', parent_tool_use_id: null, message: { id: 'w', content: [{ type: 'tool_use', id: 't1', name: 'Write', input: { file_path: path.join(process.cwd(), 'a.txt'), content: 'hi' } }] } }); out({ type: 'user', parent_tool_use_id: null, message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: 'ok' }] } }); }
+  if (c.limit) return limit();
+  if (c.crash) process.exit(3);
+  if (c.long) { let i = 0; const id = `long${process.pid}`; out({ type: 'stream_event', event: { type: 'message_start', message: { id } }, parent_tool_use_id: null }); const t = setInterval(() => { i += 1; out({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: `Part ${i} of the story goes on for a while. ` } }, parent_tool_use_id: null }); if (i > 200) clearInterval(t); }, 150); pending = null; process.on('stopLong', () => clearInterval(t)); return; }
+  if (text === 'STALL') { out({ type: 'stream_event', event: { type: 'message_start', message: { id: 'h' } }, parent_tool_use_id: null }); out({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'half a rep' } }, parent_tool_use_id: null }); return; }
+  if (text === 'take pictures') {
+    const step = (name, input, content, make) => { const id = `s${(n += 1)}`; out({ type: 'stream_event', event: { type: 'message_start', message: { id } }, parent_tool_use_id: null }); out({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: '' } }, parent_tool_use_id: null }); out({ type: 'assistant', parent_tool_use_id: null, message: { id, content: [{ type: 'tool_use', id, name, input }] } }); return new Promise((k) => setTimeout(() => { if (make) make(); out({ type: 'user', parent_tool_use_id: null, message: { content: [{ type: 'tool_result', tool_use_id: id, content }] } }); k(); }, 120)); };
+    const png = path.join(process.cwd(), 'shot.png'); const clip = path.join(process.cwd(), 'clip.mp4');
+    (async () => {
+      await step('Read', { file_path: path.join(process.cwd(), 'index.html') }, 'hi'); await step('Read', { file_path: path.join(process.cwd(), 'app.js') }, 'hi');
+      await step('Bash', { command: `screencapture -x ${png}` }, '', () => fs.copyFileSync(path.join(process.cwd(), '.src.png'), png));
+      await step('Read', { file_path: png }, [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: fs.readFileSync(path.join(process.cwd(), '.src.png')).toString('base64') } }]);
+      say(`Here is the page: ![page](shot.png)\n\nThe recording is in \`${clip}\`. Not here: \`missing.png\`, ![x](https://example.test/a.png)`); result({});
+    })(); return;
+  }
+  if (text.includes('need permission')) { pending = (r) => { say(`permission ${r.behavior}`); result({}); }; out({ type: 'control_request', request_id: 'p1', request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'ls' }, permission_suggestions: [{ type: 'addRules', destination: 'localSettings' }] } }); return; }
+  if (/question time|question\. time/i.test(text)) { pending = (r) => { say(JSON.stringify(r.updatedInput.answers)); result({}); }; out({ type: 'control_request', request_id: 'q1', request: { subtype: 'can_use_tool', tool_name: 'AskUserQuestion', input: { questions: [{ question: 'Which?', header: 'Pick', options: [{ label: 'A' }, { label: 'B' }] }] } } }); return; }
+  setTimeout(() => { say(`claude ${c.email} says hi`); result({}); }, c.slow || 0);
+}).on('close', () => process.exit(0));

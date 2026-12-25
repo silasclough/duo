@@ -1,0 +1,127 @@
+'use strict';
+const test = require('node:test'); const assert = require('node:assert'); const fs = require('fs'); const path = require('path');
+const { make, last } = require('./setup');
+const A = { email: 'a@example.test' }; const B = { email: 'b@example.test' }; const G = { email: 'g@example.test' };
+
+test('chats', { concurrency: 6 }, async (t) => {
+  const it = (name, specs, settings, fn) => t.test(name, async () => { const x = await make(specs, settings); try { await fn(x); } finally { x.close(); } });
+  await Promise.all([
+    it('main account answers, keys never leak, session is reused', [['claude', A], ['claude', B]], {}, async ({ say, list }) => {
+      const e = await say('hello'); assert.match(last(e, 'assistant').text, /a@example/);
+      await say('again'); const log = list[0].log();
+      assert.equal(list[0].prompts()[1].old, 1); assert.equal(list[0].prompts()[1].prompt, 'again');
+      assert.deepEqual(log.filter((l) => l.start).flatMap((l) => l.env), []);
+      assert.equal(list[1].prompts().length, 0);
+    }),
+    it('limit mid-reply moves to the next Claude account with the full conversation', [['claude', { ...A, limit: 1, partial: 1 }], ['claude', B]], {}, async ({ say, list, store, thread }) => {
+      const e = await say('build it');
+      assert.match(last(e, 'assistant').text, /b@example/); assert.equal(last(e, 'switch').why, 'limit');
+      const p = list[1].prompts()[0]; assert.equal(p.old, 1); assert.match(p.prompt, /Carry on with my last request/);
+      assert.ok(store.data.blocks[list[0].id].until > Date.now() + 3e6);
+      assert.equal(e.filter((x) => x.type === 'user').length, 1);
+      await say('next'); assert.equal(list[0].prompts().length, 1); assert.equal(thread.lastAccountId, list[1].id);
+    }),
+    it('Claude to ChatGPT carries the record and the work so far', [['claude', { ...A, limit: 1, partial: 1 }], ['codex', G]], {}, async ({ say, list }) => {
+      const e = await say('build it'); assert.match(last(e, 'assistant').text, /codex says hi/);
+      const p = list[1].prompts()[0].prompt; assert.match(p, /USER: build it/); assert.match(p, /a\.txt/); assert.match(p, /ran out of usage partway/);
+    }),
+    it('goes back to the main account after its reset, and only sends what it missed', [['claude', A], ['codex', G]], {}, async ({ say, list, store }) => {
+      await say('one'); store.data.blocks[list[0].id] = { until: Date.now() + 1e6 }; await say('two');
+      store.data.blocks = {}; const e = await say('three');
+      assert.equal(last(e, 'switch').why, 'back'); const p = list[0].prompts()[1].prompt;
+      assert.match(p, /USER: two/); assert.doesNotMatch(p, /USER: one/); assert.match(p, /new message:\n\nthree/);
+    }),
+    it('choosing a ChatGPT model switches provider by hand and back', [['claude', A], ['codex', G]], {}, async ({ say, thread }) => {
+      await say('one'); thread.model = { provider: 'codex', id: 'gpt-astra' };
+      let e = await say('two'); assert.match(last(e, 'assistant').text, /codex/); assert.equal(last(e, 'switch').why, 'model');
+      thread.model = { provider: 'claude', id: 'opus' }; e = await say('three'); assert.match(last(e, 'assistant').text, /claude/);
+    }),
+    it('every account out: says who returns first and stops', [['claude', { ...A, limit: 1 }], ['codex', { ...G, limit: 1 }]], {}, async ({ say, list }) => {
+      const e = await say('x'); assert.match(last(e, 'error').text, /out of usage.*first/); assert.equal(list[0].prompts().length, 1); assert.equal(list[1].prompts().length, 1);
+    }),
+    it('switching off stops at the limit', [['claude', { ...A, limit: 1 }], ['claude', B]], { switchMode: 'off' }, async ({ say, list }) => {
+      const e = await say('x'); assert.match(last(e, 'error').text, /Switching is off/); assert.equal(list[1].prompts().length, 0);
+    }),
+    it('asks before moving to an account set to ask first, mid-reply', [['claude', { ...A, limit: 1 }], ['claude', B]], {}, async ({ say, engine, list }) => {
+      list[1].askFirst = true; let asked = 0;
+      engine.on('ask', ({ id, ask }) => { asked += 1; assert.equal(ask.type, 'switch'); setTimeout(() => engine.answer(id, { decision: 'allow' }), 20); });
+      assert.match(last(await say('x'), 'assistant').text, /b@example/); await say('y'); assert.equal(asked, 1);
+    }),
+    it('asks before a new message starts on a local model; no means nothing is loaded', [['claude', A], ['local', { kind: 'lmstudio' }]], {}, async ({ say, engine, list, store }) => {
+      store.data.blocks[list[0].id] = { until: Date.now() + 1e6 }; let seen;
+      engine.on('ask', ({ id, ask }) => { seen = ask; setTimeout(() => engine.answer(id, { decision: 'deny' }), 20); });
+      const e = await say('x'); assert.match(seen.note, /36 GB/); assert.match(last(e, 'notice').text, /chose not to switch to LM Studio/); assert.deepEqual(list[1].server.calls, []);
+    }),
+    it('no to one account moves on to the next that needs no question', [['claude', { ...A, limit: 1 }], ['claude', B], ['codex', G]], {}, async ({ say, engine, list }) => {
+      list[1].askFirst = true; engine.on('ask', ({ id, ask }) => { assert.equal(ask.other, list[2].name); setTimeout(() => engine.answer(id, { decision: 'deny' }), 20); });
+      assert.match(last(await say('x'), 'assistant').text, /codex/); assert.equal(list[1].prompts().length, 0);
+    }),
+    it('signed-out account is skipped and flagged', [['claude', { ...A, auth: 1 }], ['claude', B]], {}, async ({ say, list }) => {
+      const e = await say('x'); assert.match(last(e, 'assistant').text, /b@example/); assert.equal(list[0].problem, 'Signed out');
+    }),
+    it('a crash is reported and does not burn another account', [['claude', { ...A, crash: 1 }], ['claude', B]], {}, async ({ say, list }) => {
+      const e = await say('x'); assert.ok(last(e, 'error')); assert.equal(list[1].prompts().length, 0);
+    }),
+    it('lost native history is rebuilt from the shared record', [['claude', A]], {}, async ({ say, list, engine, thread }) => {
+      await say('remember this'); engine.closeSession(thread.id); fs.rmSync(path.join(list[0].dir, 'projects', `${thread.legs.claude.id}.jsonl`));
+      const e = await say('go on'); assert.ok(!last(e, 'error')); assert.match(list[0].prompts()[1].prompt, /USER: remember this/);
+    }),
+    it('a local server takes over last, with its own memory size, and is unloaded after', [['claude', { ...A, limit: 1 }], ['local', { kind: 'lmstudio' }]], {}, async ({ say, list, engine, thread }) => {
+      engine.on('ask', ({ id }) => setTimeout(() => engine.answer(id, { decision: 'allow' }), 20));
+      const e = await say('build it'); assert.match(last(e, 'assistant').text, /claude local says hi/); assert.equal(last(e, 'switch').why, 'limit');
+      const p = list[1].prompts()[0]; assert.equal(p.base, list[1].server.url); assert.equal(p.room, '65536'); assert.equal(p.model, 'small-coder'); assert.match(p.prompt, /USER: build it/);
+      engine.closeSession(thread.id); await new Promise((r) => setTimeout(r, 400)); assert.deepEqual(list[1].server.calls, ['load small-coder', 'unload inst-1']);
+    }),
+    it('a chosen local model that is not running never falls back to a plan', [['claude', A], ['local', { kind: 'ollama' }]], {}, async ({ say, list, thread }) => {
+      thread.model = { provider: `local:${list[1].id}`, id: 'small-coder' }; await say('one'); assert.equal(list[1].prompts().length, 1);
+      list[1].server.close(); const e = await say('two'); assert.match(last(e, 'error').text, /not running/); assert.equal(list[0].prompts().length, 0);
+    }),
+    it('a local model loaded with too little room says how to fix it', [['local', { kind: 'lmstudio', loaded: 4096 }]], {}, async ({ say }) => {
+      assert.match(last(await say('x'), 'error').text, /only 4,096 tokens.*Eject it/);
+    }),
+    it('stop keeps the partial reply', [['claude', A]], {}, async ({ say, engine, thread }) => {
+      const p = say('STALL'); setTimeout(() => engine.stop(thread.id), 700); const e = await p;
+      assert.equal(last(e, 'assistant').text, 'half a rep'); assert.equal(last(e, 'notice').text, 'Stopped.');
+    }),
+    it('permissions and questions reach the user; always stays in this chat', [['claude', A]], {}, async ({ say, engine, list }) => {
+      const seen = []; engine.on('ask', ({ id, ask }) => { seen.push(ask.type); engine.answer(id, ask.type === 'question' ? { answers: { 'Which?': ['B'] } } : { decision: 'always' }); });
+      assert.match(last(await say('need permission'), 'assistant').text, /allow/); assert.match(last(await say('question time'), 'assistant').text, /"B"/);
+      assert.deepEqual(seen, ['permission', 'question']); assert.equal(list[0].log().find((l) => l.answer).answer.updatedPermissions[0].destination, 'session');
+    }),
+    it('messages sent while busy wait their turn', [['claude', { ...A, slow: 300 }]], {}, async ({ say, engine, thread, list }) => {
+      const p = say('one'); engine.send(thread.id, 'two'); await p; await new Promise((ok) => engine.once('finished', ok));
+      assert.deepEqual(list[0].prompts().map((x) => x.prompt), ['one', 'two']);
+    }),
+    it('ChatGPT leads, Claude helpers do the work, and helpers fail over too', [['codex', G], ['claude', { ...A, limit: 1 }], ['claude', B]], {}, async ({ say, thread, list }) => {
+      thread.model = { provider: 'codex', id: 'gpt-astra' }; thread.helpers = { provider: 'claude', id: 'opus' };
+      const e = await say('use the team'); const cards = e.filter((x) => x.type === 'helper');
+      assert.equal(cards.length, 2); assert.ok(cards.every((c) => c.status === 'ok'), JSON.stringify(cards));
+      const t = last(e, 'assistant').text; assert.match(t, /## One/); assert.match(t, /b@example/);
+      const starts = list[2].log().filter((l) => l.start && l.argv.includes('--permission-mode')); assert.ok(starts.some((s) => s.argv.includes('default')) && starts.some((s) => s.argv.includes('acceptEdits')));
+      assert.ok(starts.every((s) => !s.argv.includes('--mcp-config')));
+    }),
+    it('images reach Claude', [['claude', A]], {}, async ({ say, root, list }) => {
+      const f = path.join(root, 'a.png'); fs.writeFileSync(f, 'x'); await say('look', [{ path: f }]); assert.match(list[0].prompts()[0].prompt, /^\[image\]\|look/);
+    }),
+  ]);
+});
+test('sign-in', { concurrency: 3 }, async (t) => {
+  await Promise.all([
+    t.test('Claude by code, with the link held for the user', async () => {
+      const x = await make([['claude', {}]]); try {
+        assert.equal(x.list[0].signedIn, false); await x.accounts.startLogin(x.list[0].id);
+        await new Promise((ok) => x.accounts.on('login', (l) => l && l.url && ok())); assert.match(x.accounts.login.url, /localhost/); assert.match(x.accounts.login.manualUrl, /manual=1/);
+        const done = new Promise((ok) => x.accounts.on('login', (l) => !l && ok())); x.accounts.loginCode('good'); await done;
+        assert.equal(x.list[0].email, 'new@example.test'); assert.equal(x.list[0].signedIn, true);
+      } finally { x.close(); }
+    }),
+    t.test('ChatGPT', async () => {
+      const x = await make([['codex', {}]]); try {
+        const done = new Promise((ok) => x.accounts.on('login', (l) => !l && ok())); await x.accounts.startLogin(x.list[0].id); await done; assert.equal(x.list[0].signedIn, true);
+      } finally { x.close(); }
+    }),
+    t.test('same login twice is pointed out', async () => {
+      const x = await make([['claude', A], ['claude', A]]); try { assert.equal(x.list.some((a) => a.twin), true); } finally { x.close(); }
+    }),
+  ]);
+});

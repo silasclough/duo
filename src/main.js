@@ -1,0 +1,213 @@
+'use strict';
+const { app, BrowserWindow, ipcMain, dialog, shell, clipboard, Notification, Menu, nativeImage, systemPreferences, nativeTheme, protocol } = require('electron');
+const fs = require('fs');
+const path = require('path');
+const { execFile } = require('child_process');
+const { Store, newId } = require('./core/store');
+const { Accounts } = require('./core/accounts');
+const { Engine } = require('./core/engine');
+const { combine, planSize } = require('./core/usage');
+const { findTool } = require('./core/tools');
+const files = require('./core/files');
+const { Dictation } = require('./core/dictation');
+const { Voice } = require('./core/voice');
+const { Media } = require('./core/media');
+
+if (process.env.DUO_DATA) app.setPath('userData', process.env.DUO_DATA);
+if (!app.requestSingleInstanceLock()) app.quit();
+
+protocol.registerSchemesAsPrivileged([{ scheme: 'duo-media', privileges: { standard: true, secure: true, stream: true } }]);
+const media = new Media();
+let dictation; let voice; let win; let store; let accounts; let engine; let poll;
+const push = (m) => { if (win && !win.isDestroyed()) win.webContents.send('push', m); };
+
+const BROWSERS = [
+  ['Google Chrome', '--incognito'], ['Brave Browser', '--incognito'], ['Microsoft Edge', '--inprivate'], ['Firefox', '-private-window'],
+].filter(([n]) => fs.existsSync(`/Applications/${n}.app`));
+
+function snapshot() {
+  const d = store.data;
+  const login = accounts.login && { accountId: accounts.login.accountId, provider: accounts.login.provider, ready: !!accounts.login.url, manual: !!accounts.login.manualUrl, error: accounts.login.error };
+  return {
+    accounts: d.accounts.map((a) => ({ ...a, dir: undefined, usage: d.usage[a.id] || null, block: d.blocks[a.id] || null, weight: planSize(a, d.usage[a.id]) })),
+    projects: d.projects, threads: d.threads.map((t) => ({ ...t, legs: undefined })), models: d.models, settings: d.settings,
+    combined: combine(d.accounts, d.usage), login, privateBrowser: BROWSERS[0] ? BROWSERS[0][0] : null,
+    running: Object.fromEntries([...engine.running].map(([id, r]) => [id, { status: r.status, queue: r.queue.map((q) => q.text) }])),
+    asks: [...engine.asks].map(([id, a]) => ({ id, threadId: a.threadId, ask: a.ask })),
+    tools: { claude: !!findTool('claude'), codex: !!findTool('codex'), local: !!findTool('claude') },
+  };
+}
+let stateTimer;
+const pushState = () => { if (!stateTimer) stateTimer = setTimeout(() => { stateTimer = null; push({ type: 'state', state: snapshot() }); }, 60); };
+
+const confirm = async (message, detail, button) => (await dialog.showMessageBox(win, { type: 'warning', message, detail, buttons: [button, 'Cancel'], defaultId: 1, cancelId: 1 })).response === 0;
+const trash = async (p) => { if (p && fs.existsSync(p)) await shell.trashItem(p); };
+const need = (x, what) => { if (!x) throw new Error(`That ${what} is no longer in Duo.`); return x; };
+const root = (projectId) => fs.realpathSync(need(store.project(projectId), 'project').path);
+
+const api = {
+  state: () => snapshot(),
+  entries: (id) => (store.thread(id) ? store.getEntries(id) : []),
+  async addProject() {
+    const r = await dialog.showOpenDialog(win, { title: 'Choose a project folder', properties: ['openDirectory', 'createDirectory'] });
+    if (r.canceled) return null;
+    const p = store.addProject(r.filePaths[0]); pushState(); return p;
+  },
+  dropProject(dir) { if (!fs.statSync(dir).isDirectory()) throw new Error('Drop a folder here.'); const p = store.addProject(dir); pushState(); return p; },
+  async removeProject(id) {
+    const p = need(store.project(id), 'project');
+    const threads = store.data.threads.filter((t) => t.projectId === id);
+    if (!await confirm(`Remove “${p.name}” from Duo?`, `The folder and its files stay where they are. ${threads.length ? `Its ${threads.length} chat${threads.length > 1 ? 's' : ''} in Duo will move to the Trash.` : ''}`, 'Remove')) return false;
+    for (const t of threads) await api.dropThread(t.id);
+    store.data.projects = store.data.projects.filter((x) => x.id !== id); store.save(); pushState(); return true;
+  },
+  newThread(projectId, base) { const t = store.addThread(projectId, base); pushState(); return t.id; },
+  async dropThread(id) { engine.stop(id); engine.closeSession(id); await trash(store.removeThread(id)); await trash(engine.mediaDir(id)); pushState(); },
+  async deleteThread(id) {
+    const t = need(store.thread(id), 'chat');
+    if (!await confirm(`Delete “${t.title}”?`, 'The chat record moves to the Trash. Project files are not touched.', 'Delete')) return false;
+    await api.dropThread(id); return true;
+  },
+  async setThread(id, change) {
+    const t = need(store.thread(id), 'chat');
+    if (change.mode === 'full' && t.mode !== 'full' && !await confirm('Give this chat full access?', 'It can run any command and change or delete any file on this Mac without asking you first. This applies to every account and helper this chat uses.', 'Allow full access')) return;
+    for (const k of ['title', 'model', 'effort', 'mode', 'startWith', 'helpers']) if (k in change) t[k] = change[k];
+    store.save(); pushState();
+  },
+  send(id, text, list) { engine.send(id, String(text), (list || []).map((f) => ({ path: String(f.path) }))); },
+  stop: (id) => engine.stop(id),
+  answer: (id, a) => engine.answer(id, a),
+  setNotes(projectId, notes) { need(store.project(projectId), 'project').notes = String(notes); store.save(); },
+  files: (projectId) => files.list(root(projectId)),
+  readFile: (projectId, rel) => files.read(root(projectId), rel),
+  changes: (projectId) => files.changes(root(projectId)),
+  reveal: (projectId, rel) => shell.showItemInFolder(files.inside(root(projectId), rel || '.')),
+  media: (projectId, refs) => media.look(need(store.project(projectId), 'project').path, (refs || []).map(String)),
+  mediaReveal(id) { const p = media.path(id); if (p) shell.showItemInFolder(p); },
+  async pickFiles() { const r = await dialog.showOpenDialog(win, { properties: ['openFile', 'multiSelections'] }); return r.canceled ? [] : r.filePaths.map((p) => ({ path: p })); },
+  saveImage(data) {
+    const img = nativeImage.createFromDataURL(data);
+    if (img.isEmpty()) throw new Error('That picture could not be read.');
+    const dir = path.join(store.root, 'pasted'); fs.mkdirSync(dir, { recursive: true });
+    const p = path.join(dir, `${newId()}.png`); fs.writeFileSync(p, img.toPNG()); return { path: p };
+  },
+  thumb(p) { const img = nativeImage.createFromPath(p); return img.isEmpty() ? null : img.resize({ height: 96 }).toDataURL(); },
+  async microphone() {
+    if (!process.env.DUO_DICTATE_FILE && !process.env.DUO_VOICE_TEST) {
+      if (systemPreferences.getMediaAccessStatus('microphone') === 'not-determined') await systemPreferences.askForMediaAccess('microphone');
+      if (systemPreferences.getMediaAccessStatus('microphone') !== 'granted') { shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone'); throw new Error('Turn on the microphone for Duo in System Settings, then try again.'); }
+    }
+  },
+  async dictate(what) {
+    if (what === 'stop') return dictation.stop();
+    await api.microphone();
+    return dictation.start(store.data.projects.map((p) => p.name));
+  },
+  async voice(what, x) {
+    if (what === 'start') { need(store.thread(x), 'chat'); await api.microphone(); return voice.start(x); }
+    if (what === 'options') return { ...voice.prefs, speakers: voice.speakers() };
+    if (what === 'set') { const p = {}; if (typeof x.speaker === 'string') p.speaker = x.speaker; if (Number(x.rate) >= 0.5 && Number(x.rate) <= 2) p.rate = Number(x.rate); return voice.setPrefs(p); }
+    if (what === 'mute') return voice.mute(x);
+    return what === 'hush' ? voice.hush() : voice.stop();
+  },
+  // accounts
+  async addAccount(provider, system) { const a = accounts.add(provider, { system }); if (system) await accounts.check(a.id); else await accounts.startLogin(a.id); return a.id; },
+  async addLocal(which) { return (await accounts.addLocal(String(which))).id; },
+  login: (id) => accounts.startLogin(id),
+  async cancelLogin() {
+    const id = accounts.login && accounts.login.accountId; await accounts.cancelLogin();
+    const a = id && store.account(id);
+    if (a && !a.signedIn && !a.email) await trash(await accounts.remove(id)); // never finished: leave nothing behind
+  },
+  loginCode: (code) => accounts.loginCode(code),
+  async openLogin(how) {
+    const l = accounts.login; if (!l || !l.url) return;
+    const u = new URL(how === 'manual' ? l.manualUrl : l.url);
+    if (u.protocol !== 'https:' || !/(^|\.)(claude\.com|claude\.ai|anthropic\.com|openai\.com|chatgpt\.com)$/.test(u.hostname)) throw new Error('Unexpected sign-in address.');
+    if (how === 'copy') clipboard.writeText(u.href);
+    else if (how === 'private' && BROWSERS[0]) execFile('/usr/bin/open', ['-na', BROWSERS[0][0], '--args', BROWSERS[0][1], u.href]);
+    else await shell.openExternal(u.href);
+  },
+  setAccount(id, change) {
+    const a = need(store.account(id), 'account');
+    if ('name' in change && String(change.name).trim()) a.name = String(change.name).trim().slice(0, 40);
+    if ('enabled' in change) a.enabled = !!change.enabled;
+    if ('askFirst' in change) a.askFirst = !!change.askFirst;
+    if ('size' in change) a.size = Number(change.size) || null;
+    store.save(); pushState();
+  },
+  order(ids) { store.data.accounts.sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id)); store.save(); pushState(); },
+  async removeAccount(id) {
+    const a = need(store.account(id), 'account');
+    if (!await confirm(`Remove ${a.name}?`, a.provider === 'local' ? 'The server and its models stay on your Mac. Your chats are not affected.' : a.system ? 'Duo forgets it. You stay signed in outside Duo.' : 'Duo signs this account out on this Mac. Your subscription and your chats are not affected.', 'Remove')) return;
+    engine.dropAccount(id); await trash(await accounts.remove(id));
+  },
+  refresh: () => accounts.checkAll(),
+  setSettings(s) {
+    const d = store.data.settings;
+    for (const k of ['switchMode', 'switchOrder', 'threshold']) if (k in s) d[k] = s[k];
+    if (s.fallbackModels) Object.assign(d.fallbackModels, s.fallbackModels);
+    store.save(); pushState();
+  },
+  openLink(url) { const u = new URL(url); if (['https:', 'http:', 'mailto:'].includes(u.protocol)) return shell.openExternal(u.href); return null; },
+  copy: (t) => clipboard.writeText(String(t)),
+};
+
+ipcMain.handle('duo', async (e, name, args) => {
+  if (!win || e.senderFrame !== win.webContents.mainFrame || !Object.hasOwn(api, name)) throw new Error('Not allowed');
+  try { return { ok: await api[name](...args) }; } catch (err) { return { error: err.message }; }
+});
+
+function createWindow() {
+  win = new BrowserWindow({
+    width: 1320, height: 860, minWidth: 820, minHeight: 560, titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 16, y: 17 }, show: false,
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#191817' : '#e9ece9', webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false },
+  });
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('will-navigate', (e) => e.preventDefault());
+  win.webContents.session.setPermissionRequestHandler((_w, _p, cb) => cb(false));
+  win.once('ready-to-show', () => { if (!process.env.DUO_SHOT) win.show(); });
+  win.on('focus', () => { if (Date.now() - (createWindow.checked || 0) > 60000) { createWindow.checked = Date.now(); accounts.checkAll(); } });
+  win.loadFile(path.join(__dirname, 'ui/index.html'));
+}
+
+app.whenReady().then(() => {
+  protocol.handle('duo-media', (r) => media.serve(r));
+  store = new Store(app.getPath('userData'));
+  accounts = new Accounts(store);
+  engine = new Engine(store, accounts);
+  dictation = new Dictation(store.root); dictation.on('event', (m) => push({ type: 'dictation', event: m }));
+  voice = new Voice(store, engine, dictation); voice.on('event', (m) => push({ type: 'voice', event: m }));
+  accounts.on('changed', pushState); accounts.on('login', pushState);
+  engine.on('state', pushState); engine.on('ask', pushState); engine.on('ask-gone', pushState); engine.on('queue', pushState);
+  for (const t of ['entry', 'delta', 'status', 'unsent', 'finished']) engine.on(t, (m) => push({ type: t, ...m }));
+  const alert = (threadId, body) => {
+    if (win.isFocused() || !Notification.isSupported()) return;
+    const n = new Notification({ title: (store.thread(threadId) || {}).title || 'Duo', body });
+    n.on('click', () => { win.show(); push({ type: 'goto', threadId }); }); n.show();
+  };
+  engine.on('ask', ({ threadId }) => alert(threadId, 'Needs your answer')); engine.on('finished', ({ threadId }) => alert(threadId, 'Finished'));
+  const send = (action) => () => push({ type: 'menu', action });
+  Menu.setApplicationMenu(Menu.buildFromTemplate([
+    { role: 'appMenu' },
+    { label: 'File', submenu: [{ label: 'New Chat', accelerator: 'Cmd+N', click: send('new') }, { label: 'Open Project…', accelerator: 'Cmd+O', click: send('project') }, { type: 'separator' }, { label: 'Accounts', accelerator: 'Cmd+Shift+A', click: send('accounts') }, { role: 'close' }] },
+    { role: 'editMenu' },
+    { label: 'Chat', submenu: [{ label: 'Dictate', accelerator: 'Cmd+Shift+D', click: send('dictate') }, { label: 'Voice Mode', accelerator: 'Cmd+Shift+V', click: send('voice') }] },
+    { label: 'View', submenu: [{ label: 'Choose Model', accelerator: 'Cmd+Shift+M', click: send('model') }, { label: 'Show Side Panel', accelerator: 'Cmd+Shift+B', click: send('panel') }, { type: 'separator' }, { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { role: 'togglefullscreen' }, { role: 'toggleDevTools' }] },
+    { role: 'windowMenu' },
+  ]));
+  createWindow();
+  createWindow.checked = Date.now(); accounts.checkAll();
+  poll = setInterval(() => accounts.checkAll(), 5 * 60 * 1000);
+  app.on('activate', () => { if (!win || win.isDestroyed()) createWindow(); else win.show(); });
+});
+app.on('window-all-closed', () => { if (!engine || !engine.running.size) app.quit(); });
+let quitting = false;
+app.on('before-quit', (e) => {
+  if (quitting || !engine) return;
+  if (engine.running.size && win && !win.isDestroyed()) {
+    const r = dialog.showMessageBoxSync(win, { type: 'warning', message: 'A chat is still working. Quit anyway?', detail: 'It will stop where it is. You can carry on from there later.', buttons: ['Quit', 'Cancel'], defaultId: 1, cancelId: 1 });
+    if (r === 1) { e.preventDefault(); return; }
+  }
+  quitting = true; clearInterval(poll); voice.close(); dictation.close(); engine.close(); accounts.close(); store.flush();
+});
