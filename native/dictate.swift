@@ -34,12 +34,16 @@ final class Feeder: @unchecked Sendable {
     if err == nil, o.frameLength > 0 { try? file?.write(from: o); sink.yield(AnalyzerInput(buffer: o)) }
   }
   func level(_ b: AVAudioPCMBuffer) {
-    guard Date().timeIntervalSince(lastLevel) > 0.08, let p = b.floatChannelData?[0], b.frameLength > 0 else { return }
+    guard Date().timeIntervalSince(lastLevel) > 0.03, let p = b.floatChannelData?[0], b.frameLength > 0 else { return }
     lastLevel = Date()
-    var sum: Float = 0
-    for i in 0..<Int(b.frameLength) { sum += p[i] * p[i] }
-    let db = 20 * log10(max(sqrt(sum / Float(b.frameLength)), 0.00001))
-    out(["type": "level", "level": Double(max(0, min(1, (db + 55) / 45)))])
+    func loud(_ from: Int, _ to: Int) -> Double {
+      var sum: Float = 0
+      for i in from..<to { sum += p[i] * p[i] }
+      return Double(max(0, min(1, (20 * log10(max(sqrt(sum / Float(max(1, to - from))), 0.00001)) + 55) / 45)))
+    }
+    // The microphone hands over about a tenth of a second at a time: cut it finer for the waveform.
+    let n = Int(b.frameLength), parts = max(1, min(8, Int(Double(n) / b.format.sampleRate / 0.025)))
+    out(["type": "level", "level": loud(0, n), "bars": (0..<parts).map { loud(n * $0 / parts, n * ($0 + 1) / parts) }])
   }
 }
 

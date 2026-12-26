@@ -35,5 +35,5 @@ const Talk = (() => {
     v = m; draw();
   }
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && here() && v.state === 'speaking' && $('#pop').hidden) { e.stopImmediatePropagation(); e.preventDefault(); call('voice', 'hush'); } }, true);
-  return { button, event, draw, toggle: () => (v ? stop() : start()), left: () => { if (v && v.threadId !== cur) stop(); } };
+  return { button, event, draw, active: () => !!v, toggle: () => (v ? stop() : start()), left: () => { if (v && v.threadId !== cur) stop(); } };
 })();

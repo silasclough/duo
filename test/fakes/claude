@@ -24,7 +24,7 @@ const limit = () => { out({ type: 'rate_limit_event', rate_limit_info: { status:
 rl.createInterface({ input: process.stdin }).on('line', (l) => {
   const m = JSON.parse(l); const c = cfg();
   if (m.type === 'control_request') {
-    const s = m.request.subtype;
+    const s = m.request.subtype; if (s === 'stop_task') { ok(m.request_id, {}); out({ type: 'system', subtype: 'task_notification', task_id: m.request.task_id, tool_use_id: 'ag1', status: 'stopped', summary: 'Stopped' }); return; }
     if (s === 'initialize') ok(m.request_id, { account: c.email ? { email: c.email, subscriptionType: 'pro' } : { tokenSource: 'none' }, models: [{ value: 'default', resolvedModel: 'claude-opus' }, { value: 'opus', resolvedModel: 'claude-opus', displayName: 'Opus', description: 'Opus 9 · x', supportedEffortLevels: ['low', 'high'] }, { value: 'fable', resolvedModel: 'claude-fable', displayName: 'Fable', description: 'Fable 9 · x', supportedEffortLevels: ['low', 'high'] }] });
     else if (s === 'get_usage') ok(m.request_id, { subscription_type: c.email ? 'pro' : null, rate_limits_available: !!c.email, rate_limits: c.email ? { five_hour: { utilization: c.used || 0, resets_at: new Date(Date.now() + 36e5).toISOString() }, seven_day: { utilization: c.week || 0, resets_at: new Date(Date.now() + 36e6).toISOString() } } : null });
     else if (s === 'interrupt') { process.emit('stopLong'); ok(m.request_id, {}); result({ is_error: true, subtype: 'error_during_execution' }); }
@@ -43,6 +43,15 @@ rl.createInterface({ input: process.stdin }).on('line', (l) => {
   if (c.crash) process.exit(3);
   if (c.long) { let i = 0; const id = `long${process.pid}`; out({ type: 'stream_event', event: { type: 'message_start', message: { id } }, parent_tool_use_id: null }); const t = setInterval(() => { i += 1; out({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: `Part ${i} of the story goes on for a while. ` } }, parent_tool_use_id: null }); if (i > 200) clearInterval(t); }, 150); pending = null; process.on('stopLong', () => clearInterval(t)); return; }
   if (text === 'STALL') { out({ type: 'stream_event', event: { type: 'message_start', message: { id: 'h' } }, parent_tool_use_id: null }); out({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'half a rep' } }, parent_tool_use_id: null }); return; }
+  if (text.includes('background agents')) {
+    const u = (o) => out({ parent_tool_use_id: null, ...o }); const tools = (id, name, input, parent) => u({ type: 'assistant', parent_tool_use_id: parent || null, message: { id: `${id}m`, model: 'claude-opus', content: [{ type: 'tool_use', id, name, input }] } });
+    const tasks = (...ids) => out({ type: 'system', subtype: 'background_tasks_changed', tasks: ids.map((task_id) => ({ task_id, task_type: 'local_agent' })) }); const later = (ms, f) => setTimeout(f, ms);
+    tools('ag1', 'Agent', { description: 'Check the links', prompt: 'Open every page and list broken links.' }); tasks('k1'); out({ type: 'system', subtype: 'task_started', task_id: 'k1', tool_use_id: 'ag1' });
+    u({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'ag1', content: 'Async agent launched successfully.' }] } }); say('Two agents are on it.'); result({});
+    later(150, () => tools('s1', 'Read', { file_path: 'index.html' }, 'ag1')); later(250, () => u({ type: 'user', parent_tool_use_id: 'ag1', message: { content: [{ type: 'tool_result', tool_use_id: 's1', content: 'x' }] } }));
+    later(300, () => { pending = (r) => { tools('s2', 'Bash', { command: 'curl -I https://example.test' }, 'ag1'); later(c.agentMs || 600, () => { out({ type: 'system', subtype: 'task_notification', task_id: 'k1', tool_use_id: 'ag1', status: 'completed', summary: 'One **broken** link.' }); tasks(); out({ type: 'system', subtype: 'status', status: 'requesting' }); say(`The agent found one broken link (${r.behavior}).`); result({}); }); }; out({ type: 'control_request', request_id: 'pa', request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'curl -I https://example.test' }, agent_id: 'k1' } }); });
+    return;
+  }
   if (text === 'take pictures') {
     const step = (name, input, content, make) => { const id = `s${(n += 1)}`; out({ type: 'stream_event', event: { type: 'message_start', message: { id } }, parent_tool_use_id: null }); out({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: '' } }, parent_tool_use_id: null }); out({ type: 'assistant', parent_tool_use_id: null, message: { id, content: [{ type: 'tool_use', id, name, input }] } }); return new Promise((k) => setTimeout(() => { if (make) make(); out({ type: 'user', parent_tool_use_id: null, message: { content: [{ type: 'tool_result', tool_use_id: id, content }] } }); k(); }, 120)); };
     const png = path.join(process.cwd(), 'shot.png'); const clip = path.join(process.cwd(), 'clip.mp4');
@@ -54,6 +63,6 @@ rl.createInterface({ input: process.stdin }).on('line', (l) => {
     })(); return;
   }
   if (text.includes('need permission')) { pending = (r) => { say(`permission ${r.behavior}`); result({}); }; out({ type: 'control_request', request_id: 'p1', request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'ls' }, permission_suggestions: [{ type: 'addRules', destination: 'localSettings' }] } }); return; }
-  if (/question time|question\. time/i.test(text)) { pending = (r) => { say(JSON.stringify(r.updatedInput.answers)); result({}); }; out({ type: 'control_request', request_id: 'q1', request: { subtype: 'can_use_tool', tool_name: 'AskUserQuestion', input: { questions: [{ question: 'Which?', header: 'Pick', options: [{ label: 'A' }, { label: 'B' }] }] } } }); return; }
+  if (/question[.,]? time/i.test(text)) { pending = (r) => { say(JSON.stringify(r.updatedInput.answers)); result({}); }; out({ type: 'control_request', request_id: 'q1', request: { subtype: 'can_use_tool', tool_name: 'AskUserQuestion', input: { questions: [{ question: 'Which?', header: 'Pick', options: [{ label: 'A' }, { label: 'B' }] }] } } }); return; }
   setTimeout(() => { say(`claude ${c.email} says hi`); result({}); }, c.slow || 0);
 }).on('close', () => process.exit(0));

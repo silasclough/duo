@@ -11,6 +11,9 @@ const DEFAULT_SETTINGS = {
   threshold: 100, // % used at which an account counts as finished
   fallbackModels: { claude: 'opus', codex: '' }, // '' = that provider's default
   shareSetup: true,
+  sounds: true, // reply finished, dictation on and off
+  webSearch: true, // for local models; Claude and ChatGPT have their own
+  look: { theme: 'duo', mode: 'system', background: '#20242c', font: '', code: '', size: 'normal' },
 };
 
 const newId = () => crypto.randomUUID();
@@ -47,6 +50,7 @@ class Store {
         ...DEFAULT_SETTINGS,
         ...data.settings,
         fallbackModels: { ...DEFAULT_SETTINGS.fallbackModels, ...(data.settings || {}).fallbackModels },
+        look: { ...DEFAULT_SETTINGS.look, ...(data.settings || {}).look },
       },
     };
     // "Ask me first" used to be one setting for all accounts. Local models ask unless told otherwise.
@@ -113,6 +117,14 @@ class Store {
       this.data.projects.unshift(p);
       this.save();
     }
+    return p;
+  }
+
+  // Chats without a project share one plain folder of Duo's own, because the tools always work somewhere.
+  loose() {
+    let p = this.data.projects.find((x) => x.loose);
+    if (!p) { p = { id: newId(), path: path.join(fs.realpathSync(this.root), 'chats'), name: 'Chats', notes: '', loose: true }; this.data.projects.push(p); this.save(); }
+    fs.mkdirSync(p.path, { recursive: true, mode: 0o700 });
     return p;
   }
 

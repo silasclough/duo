@@ -9,7 +9,11 @@ const { imagesOf } = require('./media');
 
 const MODES = { ask: 'default', edits: 'acceptEdits', plan: 'plan', full: 'bypassPermissions' };
 
-function describeTool(name, input = {}) {
+const SHOWN = { mcp__web__search: 'WebSearch', mcp__web__read: 'WebFetch' }; // Duo's stand-ins for local models
+const isAgent = (name) => name === 'Agent' || name === 'Task';
+
+function describeTool(tool, input = {}) {
+  const name = SHOWN[tool] || tool;
   const i = input;
   const main = ['command', 'file_path', 'notebook_path', 'pattern', 'url', 'query', 'description', 'skill'].find((k) => i[k]);
   const title = i.command || i.file_path || i.notebook_path || i.pattern || i.url || i.query || i.description || i.skill || '';
@@ -22,7 +26,7 @@ function describeTool(name, input = {}) {
   const shown = new Set([main, ...(diff == null ? [] : name === 'Edit' ? ['old_string', 'new_string'] : ['content'])]);
   const rest = JSON.stringify(Object.fromEntries(Object.entries(i).filter(([k]) => !shown.has(k))), null, 2);
   const detail = rest.length > 20000 ? `${rest.slice(0, 20000)}\n[… ${rest.length - 20000} more characters not shown …]` : rest;
-  return { name, title: String(title), paths, diff: diff && diff.slice(0, 40000), detail: detail === '{}' ? '' : detail };
+  return { ...(isAgent(name) ? { task: String(i.prompt || '') } : {}), name, title: String(title), paths, diff: diff && diff.slice(0, 40000), detail: detail === '{}' ? '' : detail };
 }
 
 const textOf = (c) => (typeof c === 'string' ? c : Array.isArray(c) ? c.map((b) => (b.type === 'text' ? b.text : b.type === 'image' ? '[image]' : '')).join('\n') : '');
@@ -105,16 +109,16 @@ async function inspect(account, cwd) {
 const LIMIT_TEXT = /(usage|session|weekly|5-hour|opus|sonnet|fable|extra usage|credit)[^.\n]{0,40}(limit|exhausted|balance)|limit reached|out of (extra )?usage|hit your[^.\n]{0,40}limit/i;
 
 class ClaudeSession extends EventEmitter {
-  constructor({ account, cwd, model, effort, mode, resume, notes, tool, env }) {
+  constructor({ account, cwd, model, effort, mode, resume, notes, tool, web, env }) {
     super();
     const args = ['--include-partial-messages', '--permission-prompt-tool', 'stdio', '--permission-mode', MODES[mode] || 'default'];
     if (model) args.push('--model', model);
     if (effort && effort !== 'default') args.push('--effort', effort);
     if (resume) args.push('--resume', resume);
     if (notes) args.push('--append-system-prompt', notes);
-    if (tool) {
-      args.push('--mcp-config', JSON.stringify({ mcpServers: { duo: { type: 'stdio', ...tool, timeout: 3600000 } } }), '--allowedTools', 'mcp__duo__delegate_tasks');
-    }
+    const servers = { ...(tool && { duo: { type: 'stdio', ...tool, timeout: 3600000 } }), ...(web && { web: { type: 'stdio', ...web } }) };
+    const allowed = [...(tool ? ['mcp__duo__delegate_tasks'] : []), ...(web ? ['mcp__web__search', 'mcp__web__read'] : [])];
+    if (allowed.length) args.push('--mcp-config', JSON.stringify({ mcpServers: servers }), '--allowedTools', allowed.join(','));
     const settings = !account.system && userClaudeSettings();
     if (settings) args.push('--settings', settings);
     if (account.provider === 'local') args.push('--disallowedTools', 'WebSearch'); // runs on Anthropic's servers only
@@ -122,6 +126,7 @@ class ClaudeSession extends EventEmitter {
     this.local = account.provider === 'local';
     this.blocks = new Map();
     this.asks = new Map();
+    this.agents = new Set(); // Claude's own agents still working, which can outlast a reply
     this.busy = false;
     this.fail = null;
     this.rate = null;
@@ -143,20 +148,26 @@ class ClaudeSession extends EventEmitter {
   }
   finish(r) {
     this.busy = false;
-    for (const id of this.asks.keys()) this.emit('event', { kind: 'ask-gone', reqId: id });
-    this.asks.clear();
+    for (const [id, r] of this.asks) if (!r.agent_id || this.p.closed) { this.asks.delete(id); this.emit('event', { kind: 'ask-gone', reqId: id }); }
     this.emit('event', { kind: 'done', ...r });
   }
 
   handle(m) {
     const ev = (e) => this.emit('event', e);
+    if (m.type === 'system' && m.subtype === 'background_tasks_changed') { this.agents = new Set((m.tasks || []).filter((t) => t.task_type === 'local_agent').map((t) => t.task_id)); return; }
+    if (m.type === 'system' && m.subtype === 'task_started') { if (m.tool_use_id) ev({ kind: 'agent', id: m.tool_use_id, task: m.task_id }); return; }
+    if (m.type === 'system' && m.subtype === 'task_notification') { if (m.tool_use_id) ev({ kind: 'agent', id: m.tool_use_id, done: m.status, text: m.summary }); return; }
+    if (m.parent_tool_use_id) { this.agentStep(m); return; }
+    // An agent finished after the reply had ended, so Claude carries on by itself.
+    if (!this.busy && !this.p.closed && ((m.type === 'system' && m.subtype === 'status' && m.status === 'requesting') || m.type === 'assistant' || (m.type === 'stream_event' && m.event.type === 'message_start'))) {
+      this.busy = true; this.fail = null; this.stopping = false; ev({ kind: 'wake' });
+    }
     if (m.type === 'system' && m.subtype === 'init') { this.sessionId = m.session_id; ev({ kind: 'session', id: m.session_id }); return; }
     if (m.type === 'system' && m.subtype === 'compact_boundary') { ev({ kind: 'notice', text: 'Older messages were summarized to make room.' }); return; }
     if (m.type === 'system' && m.subtype === 'api_retry') { ev({ kind: 'status', text: `${this.local ? 'The server had a problem' : 'Claude is busy'}. Trying again (${m.attempt} of ${m.max_retries})…` }); return; }
     if (m.type === 'rate_limit_event') { this.rate = m.rate_limit_info; ev({ kind: 'usage', info: m.rate_limit_info }); return; }
     if (m.type === 'control_cancel_request') { this.asks.delete(m.request_id); ev({ kind: 'ask-gone', reqId: m.request_id }); return; }
     if (m.type === 'control_request') { this.ask(m); return; }
-    if (m.parent_tool_use_id) return; // steps inside a helper agent; its result still shows
     if (m.type === 'stream_event') {
       const e = m.event;
       if (e.type === 'message_start') this.cur = e.message.id;
@@ -199,6 +210,18 @@ class ClaudeSession extends EventEmitter {
     }
   }
 
+  // What one of Claude's own agents is doing.
+  agentStep(m) {
+    const c = m.message && m.message.content; if (!Array.isArray(c)) return;
+    const ev = (e) => this.emit('event', { kind: 'agent', id: m.parent_tool_use_id, ...e });
+    for (const b of c) {
+      if (m.type === 'assistant' && b.type === 'text' && b.text.trim()) ev({ text: b.text, model: m.message.model });
+      else if (m.type === 'assistant' && b.type === 'tool_use') ev({ step: { id: b.id, ...describeTool(b.name, b.input) }, model: m.message.model });
+      else if (m.type === 'user' && b.type === 'tool_result') ev({ end: { id: b.tool_use_id, error: !!b.is_error } });
+    }
+  }
+  stopAgent(task) { return this.p.request({ subtype: 'stop_task', task_id: task }, 8000); }
+
   ask(m) {
     const r = m.request;
     if (r.subtype !== 'can_use_tool') {
@@ -213,7 +236,7 @@ class ClaudeSession extends EventEmitter {
     else {
       ask = { type: 'permission', ...describeTool(r.tool_name, r.input), reason: r.decision_reason || '', canAlways: !!(r.permission_suggestions || []).length && !r.suppress_always_allow_rule };
     }
-    this.emit('event', { kind: 'ask', reqId: m.request_id, ask });
+    this.emit('event', { kind: 'ask', reqId: m.request_id, ask, agent: r.agent_id || null });
   }
   respond(reqId, a) {
     const r = this.asks.get(reqId);
@@ -239,4 +262,4 @@ class ClaudeSession extends EventEmitter {
   close() { this.p.kill(); }
 }
 
-module.exports = { ClaudeSession, ClaudeProcess, inspect, describeTool, modelName };
+module.exports = { ClaudeSession, ClaudeProcess, inspect, describeTool, isAgent, modelName };

@@ -21,7 +21,7 @@ app.whenReady().then(async () => {
   const shot = async (n) => { for (const t of ['light', 'dark']) { nativeTheme.themeSource = t; await wait(380); fs.writeFileSync(path.join(out, `${n}-${t}.png`), (await w.capturePage()).toPNG()); } };
   const button = (t) => `[...document.querySelectorAll('button')].find(b=>b.textContent.includes(${JSON.stringify(t)})).click();`;
   const type = (t) => js(`const b=document.querySelector('textarea.say');b.value=${JSON.stringify(t)};b.dispatchEvent(new Event('input'));${button('Send')}`);
-  await js(button('New chat')); await wait(500);
+  await js(`document.querySelector('.project button[title^="New chat in"]').click();`); await wait(500);
   // pictures, videos and folded steps
   const pic = nativeImage.createFromBitmap(Buffer.alloc(800 * 500 * 4, Buffer.from([90, 140, 220, 255])), { width: 800, height: 500 }).toPNG(); fs.writeFileSync(path.join(proj, '.src.png'), pic);
   let film = true; try { require('child_process').execFileSync('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc=size=640x360:rate=24:duration=3', '-pix_fmt', 'yuv420p', '-c:v', 'libx264', path.join(proj, 'clip.mp4')]); } catch { film = false; console.log('no ffmpeg, so no video check'); }
@@ -35,6 +35,12 @@ app.whenReady().then(async () => {
   fs.writeFileSync(path.join(proj, '.git-not'), ''); for (const a of [['init', '-q'], ['add', 'app.js'], ['-c', 'user.name=t', '-c', 'user.email=t@example.test', 'commit', '-qm', 'x']]) require('child_process').execFileSync('git', a, { cwd: proj });
   fs.writeFileSync(path.join(proj, 'app.js'), 'y\n'); await js("tab='';panel('changes')"); await wait(500); await js("document.querySelector('#panel details[data-f=\"app.js\"]').open=true;drawPanel();drawPanel()"); await wait(500);
   if (await js("return [...document.querySelectorAll('#panel details[open]')].map(d=>d.dataset.f).join()") !== 'app.js') fail('an open change closed on refresh');
+  // sounds: one per finished reply, really audible, none when stopped, queued or switched off
+  const count = () => js("return Sounds.played.filter(x=>x==='done').length"); if (await count() !== 1) fail(`finish sound played ${await count()} times`);
+  const loud = JSON.parse(await js("const r={};for(const n of ['done','on','off']){const c=new OfflineAudioContext(1,44100,44100);Sounds.score(c,n);r[n]=(await c.startRendering()).getChannelData(0).reduce((a,b)=>Math.max(a,Math.abs(b)),0);}return JSON.stringify(r)")); console.log('loudness', JSON.stringify(loud)); if (Object.values(loud).some((x) => x < 0.05 || x > 0.4)) fail('sounds are silent or too loud');
+  await type('STALL'); await wait(400); await js(button('Stop')); await wait(500); if (await count() !== 1) fail('stopping a reply played the finish sound');
+  await js("await duo.call('setSettings',{sounds:false})"); await wait(200); await type('hello'); await wait(900); if (await count() !== 1) fail('a sound played while sounds are off'); await js("await duo.call('setSettings',{sounds:true})"); await wait(200);
+  await js("view='settings';draw();document.querySelector('.page').scrollTop=1e5"); await shot('sound-setting'); await js("view='chat';draw(true)");
   // the window can be closed while a chat works; what was queued is still sent
   fs.writeFileSync(path.join(dir, 'fake.json'), JSON.stringify({ email: 'main@example.test', slow: 900 }));
   await type('slow one'); await wait(250); await js(`const b=document.querySelector('textarea.say');b.value='queued one';b.dispatchEvent(new Event('input'));${button('Queue')}`); await wait(150); BrowserWindow.getAllWindows()[0].close(); await wait(3000);

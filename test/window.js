@@ -32,7 +32,7 @@ app.whenReady().then(async () => {
   const button = (t) => `[...document.querySelectorAll('button')].find(b=>b.textContent.includes(${JSON.stringify(t)})).click();`;
   const type = (t) => js(`const b=document.querySelector('textarea.say');b.value=${JSON.stringify(t)};b.dispatchEvent(new Event('input'));${button('Send')}`);
   if (process.env.DUO_EMPTY) { await shot('empty'); BrowserWindow.getAllWindows()[0].setContentSize(820, 560); await shot('empty-small'); await js(button('Add ChatGPT account')); await wait(1500); await shot('empty-after'); app.exit(); return; }
-  await js(button('New chat')); await wait(500); await shot('new');
+  await js(`document.querySelector('.project button[title^="New chat in"]').click();`); await wait(500); await shot('new');
   await type('Add a contact page'); await wait(2500); await shot('switched');
   const text = await js("return document.querySelector('.log').innerText"); if (!/ran out/.test(text) || !/codex says hi/.test(text)) fail(`switch not shown: ${text}`);
   const turns = "return [...document.querySelectorAll('.turn')].map(t=>t.className.replace(' fresh','')).join('|')"; const live = await js(turns);
@@ -84,6 +84,7 @@ app.whenReady().then(async () => {
   await js("document.querySelector('.mic').click()"); await wait(500); await shot('dictating');
   for (let i = 0; i < 60 && await js("return !!document.querySelector('.mic').className.match(/on|starting|checking/)"); i += 1) await wait(150);
   const heard = await js("return document.querySelector('textarea.say').value"); console.log('heard:', heard); await shot('dictated');
+  if (await js("return Sounds.played.slice(-2).join()") !== 'on,off') fail(`dictation sounds: ${await js('return Sounds.played.join()')}`);
   if (!/^First: .*sidebar.*240 pixels/i.test(heard)) fail('dictation did not reach the message box');
   if (fs.readdirSync(path.join(process.env.DUO_DATA, 'dictation')).length) fail('dictation left a recording behind');
   console.log('done'); app.exit(process.exitCode || 0);

@@ -2,8 +2,10 @@
 One Mac app for all your Claude and ChatGPT plans, plus local models from LM Studio and Ollama. It runs the official Claude Code and Codex tools, each account in its own sign-in folder.
 
 - `npm start` runs it from source, `scripts/build-app.sh <folder>` builds and signs `Duo.app`.
-- `npm test` tests the engine with stand-ins. `npx electron test/window.js shots` clicks through the window. `npx electron test/pictures.js shots` checks inline pictures, videos and folded steps. `node test/real-tools.js` and `node test/built-app.js <Duo.app>` check the real tools without using a plan.
+- `npm test` tests the engine with stand-ins. `npx electron test/window.js shots` clicks through the window. `npx electron test/pictures.js shots` checks inline pictures, videos and folded steps. `npx electron test/features.js shots` checks chats without a folder, waiting messages, agents, settings and themes. `node test/real-tools.js` and `node test/built-app.js <Duo.app>` check the real tools without using a plan.
 - Data: `~/Library/Application Support/Duo` (accounts, chats, settings). Claude accounts share `~/.claude/projects`, `CLAUDE.md`, skills, agents and commands, so any of them can resume a chat in full. ChatGPT accounts get a written handoff.
+- Instructions are links to the live `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`, never copies, and are checked before every chat (`prepareDir` in `src/core/tools.js`). Whoever has no file of their own reads the other's. ChatGPT and local models also get the index of what Claude Code remembered about the project.
+- Chats without a project work in `chats` in the data folder.
 
 `src/core`: `engine` runs chats, switching and helpers; `router` picks the account; `handoff` writes the catch-up; `usage` reads the meters; `local` talks to LM Studio and Ollama; `claude` and `codex` talk to the tools; `accounts` handles sign-in.
 
@@ -12,3 +14,7 @@ Pictures and videos (`src/core/media.js`, `src/ui/media.js`) show inside chats w
 Dictation (`native/dictate.swift`, `src/core/dictation.js`, `src/ui/dictate.js`) runs on this Mac: Apple's recognition shows words live, then Parakeet corrects the passage. `scripts/setup-parakeet.sh` sets up Parakeet and the Kokoro voice and downloads their models; without it Duo uses Apple's alone. Needs macOS 26.
 
 Voice mode (`native/voice.swift`, `src/core/voice.js`, `src/core/spoken.js`, `src/ui/voice.js`) uses the same recognition plus the Kokoro voice in `~/Library/Application Support/Duo/kokoro` (falls back to a Mac voice). `npx electron test/voice.js shots` holds whole spoken conversations with recorded speech.
+
+Agents (`src/ui/agents.js`): one page for Duo's helpers and the agents Claude starts itself. Claude's own can outlast a reply; `watch` and `wake` in `engine.js` follow them and show the answer Claude gives when one reports back.
+
+Local models search the web through `src/core/web-server.js`, which asks Exa's public search service (no account; it has a rate limit). Pages can be read without asking only if they came up in a search. Themes and fonts are in `src/ui/look.js` and at the end of `style.css`; sounds are made in `src/ui/sounds.js`.

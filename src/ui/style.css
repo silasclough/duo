@@ -133,3 +133,31 @@ select{max-width:300px;min-width:0;text-overflow:ellipsis}.set{display:flex;just
 .play{position:absolute;inset:0;margin:auto;width:46px;height:46px;border-radius:50%;background:#000a}.play::after{content:"";position:absolute;left:18px;top:14px;border:solid transparent;border-width:9px 0 9px 14px;border-left-color:#fff}
 #view{position:fixed;inset:0;z-index:35;background:#0e0d0cf2;color:#f1ede6;display:flex;flex-direction:column}#view>header{height:50px;flex:none;display:flex;align-items:center;gap:10px;padding:0 14px 0 92px;-webkit-app-region:drag}#view button{-webkit-app-region:no-drag}#view button:hover{background:#ffffff24}#view :focus-visible{outline-color:#fff}#view .shut{font-size:20px;line-height:1}
 .stage{flex:1;min-height:0;display:flex;overflow:auto;padding:6px 64px 28px}.stage>*{margin:auto;max-width:100%;max-height:100%;object-fit:contain}.stage img{cursor:zoom-in}.stage img.full{max-width:none;max-height:none;cursor:zoom-out}#view .prev,#view .next{position:absolute;top:50%;width:44px;height:44px;margin-top:-22px;padding:0;font-size:26px;line-height:1;background:#ffffff1a}#view .prev{left:12px}#view .next{right:12px}
+
+/* themes. Duo's own look is the default above; the others use one page colour for everyone and keep each account's mark in its colour */
+:root[data-theme=paper]{--shell:light-dark(#efece3,#1c1b18);--tile:light-dark(#f4f2ea,#2b2925);--page:light-dark(#faf8f3,#25231f)}
+:root[data-theme=grey]{--shell:light-dark(#f1f1f1,#131313);--tile:light-dark(#f6f6f6,#242424);--page:light-dark(#fff,#1b1b1b)}
+:root[data-theme=terminal]{--shell:light-dark(#e8e9e4,#080a08);--tile:light-dark(#eff0eb,#181c18);--page:light-dark(#f7f8f3,#0f120f);--text:light-dark(#1a1f1a,#d8e6d6);--dim:light-dark(#4f5a4f,#93a591);--sans:ui-monospace,"SF Mono",Menlo,monospace;--round:8px}
+:root[data-theme=night]{--shell:light-dark(#e4eaf3,#0d121d);--tile:light-dark(#eaf0f8,#1c2537);--page:light-dark(#f4f7fc,#141b2a);--text:light-dark(#141b2a,#e4ebf7);--dim:light-dark(#4b586e,#a3b0c6)}
+:root[data-theme=contrast]{--shell:light-dark(#fff,#000);--tile:light-dark(#fff,#000);--page:light-dark(#fff,#000);--text:light-dark(#000,#fff);--dim:light-dark(#333,#d0d0d0);--rule:light-dark(#000000a0,#ffffffa0)}
+:root[data-theme=own]{--shell:color-mix(in oklab,var(--page),#000 10%);--tile:color-mix(in oklab,var(--page),light-dark(#000,#fff) 5%);--dim:color-mix(in oklab,var(--text),var(--page) 22%)}
+:root[data-theme]:not([data-theme=duo]) :is(.plain,.claude,.codex,.local):not(.swatch){--ground:var(--page)}
+:root[data-theme]:not([data-theme=duo]) :is(.acct,.agent){--ground:var(--tile)}:root[data-theme=contrast] :is(.acct,.agent,.composer,.user,.ask){box-shadow:inset 0 0 0 1.5px var(--rule)}
+:root[data-theme]:not([data-theme=duo]) #main:has(>.page){background:var(--page)}
+.turn,.composer textarea{font-size:var(--read,15px)}
+.themes{display:grid;grid-template-columns:repeat(auto-fill,minmax(112px,1fr));gap:10px;margin:14px 0 10px}.theme{border-radius:18px;padding:8px;display:grid;gap:7px;text-align:center;font-size:13px;line-height:1.25}.theme[aria-checked=true]{box-shadow:inset 0 0 0 2.5px var(--text);font-weight:700}
+.swatch{display:block;height:58px;border-radius:11px;background:var(--page);box-shadow:inset 0 0 0 1px var(--rule);position:relative;overflow:hidden}.swatch i{position:absolute;inset:0 70% 0 0;background:#8883}.swatch::after{content:"";position:absolute;right:10px;top:12px;width:42%;height:7px;border-radius:4px;background:currentColor;box-shadow:0 13px 0 -1px color-mix(in srgb,currentColor 45%,transparent),0 26px 0 -1px color-mix(in srgb,currentColor 45%,transparent);opacity:.8}
+[data-swatch=duo]{--page:linear-gradient(90deg,light-dark(#fce6da,#2b1e1a) 0 65%,light-dark(#d9f1e8,#13281f) 65%)}[data-swatch=paper]{--page:light-dark(#faf8f3,#25231f)}[data-swatch=grey]{--page:light-dark(#fff,#1b1b1b)}[data-swatch=terminal]{--page:light-dark(#f7f8f3,#0f120f)}[data-swatch=night]{--page:light-dark(#f4f7fc,#141b2a)}[data-swatch=contrast]{--page:light-dark(#fff,#000)}
+input[type=color]{width:52px;height:32px;padding:0;border:0;background:none}
+/* the sidebar can go away */
+#sidebtn{position:fixed;left:86px;top:12px;z-index:6;padding:6px 8px;display:grid;color:var(--dim);-webkit-app-region:no-drag}#sidebtn:hover{color:var(--text)}
+#app.slim{grid-template-columns:minmax(0,1fr) auto}#app.slim #side{display:none}#app.slim #main>header{padding-left:136px}#view:not([hidden])~#sidebtn{display:none}
+#side nav button{display:flex;align-items:center}#side nav button.on{background:var(--press);font-weight:700}
+/* messages waiting for the reply to end */
+.queue:empty{display:none}.queue{background:color-mix(in oklab,var(--lift),transparent 35%);border-radius:22px;padding:9px 10px 10px 18px;margin-bottom:8px;display:flex;flex-direction:column;gap:6px}.queue .line{padding:3px 12px}
+.waits{display:flex;align-items:center;gap:4px;border-left:3px solid var(--who);padding-left:10px;font-size:14px}.waits .words{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;white-space:pre-wrap;overflow-wrap:anywhere}.waits button{color:var(--dim);padding:3px 10px;font-size:13px}.waits button:hover{color:var(--text)}
+/* dictation waveform */
+.wave{display:flex;align-items:center;gap:12px;color:var(--who);padding:4px 8px 2px}.wave canvas{flex:1;min-width:0;width:0;height:30px}.wave span{color:var(--bad)}.wave span:empty{display:none}
+/* agents */
+.agentgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,380px),1fr));gap:14px;margin:12px 0 26px;align-items:start}.agent{background:var(--ground);border-radius:22px;padding:14px 16px;display:flex;flex-direction:column;gap:8px;min-width:0}#main:has(.page.agents){--ground:var(--shell);background:var(--shell)}
+.agent .doing{background:var(--well);padding:8px 12px;min-height:62px;display:grid;gap:3px;align-content:start}.agent .doing .row{min-width:0}.agent .doing code{font:12px var(--mono)}.agent.past .doing{min-height:0}.says summary{cursor:default;color:var(--dim)}.says .md{font-size:13.5px;max-height:320px;overflow:auto;margin-top:6px}.says p{margin:6px 0 0;max-height:220px;overflow:auto;user-select:text}.agent .foot .line{padding:3px 12px;font-size:13px}.page.agents .col{max-width:1180px}

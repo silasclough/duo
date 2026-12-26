@@ -1,5 +1,5 @@
 'use strict';
-/* global marked, DOMPurify, duo, Media, Steps */
+/* global marked, DOMPurify, duo, Media, Steps, Sounds, Look, Agents, Dictate, Talk */
 const $ = (s) => document.querySelector(s);
 const NAME = { claude: 'Claude', codex: 'ChatGPT' };
 let S = null; // latest snapshot from the app
@@ -68,18 +68,19 @@ function lineUp() {
 function side() {
   const busy = (t) => S.running[t.id]; const c = S.combined.all; const keep = $('.projects') ? $('.projects').scrollTop : 0;
   $('#side').replaceChildren(h('div.drag'),
-    h('nav', {}, h('button', { onclick: newChat }, '＋  New chat'), h('button', { onclick: openProject }, 'Open project…')),
-    h('div.projects', {}, S.projects.map((p) => h('div.project', {}, h('header', {}, h('span.grow.cut', { title: p.path }, p.name),
-      h('button', { title: `New chat in ${p.name}`, 'aria-label': `New chat in ${p.name}`, onclick: () => newChat(p.id) }, '＋'), h('button', { title: 'Project options', 'aria-label': 'Project options', onclick: (e) => menu(e.currentTarget, [{ name: 'Show in Finder', go: () => call('reveal', p.id) }, { name: 'Remove from Duo…', go: async () => { if (await call('removeProject', p.id)) go(null); } }]) }, '···')),
+    h('nav', {}, h('button', { onclick: () => newChat() }, '＋  New chat'), h('button', { onclick: openProject }, 'Open project…'), h('button', { class: view === 'agents' ? 'on' : '', onclick: () => show('agents') }, h('span.grow', {}, 'Agents'), S.agents ? h('span.tag', {}, `${S.agents} working`) : null), h('button', { class: view === 'settings' ? 'on' : '', onclick: () => show('settings') }, 'Settings')),
+    h('div.projects', {}, [...S.projects].sort((a, b) => !!b.loose - !!a.loose).filter((p) => !p.loose || S.threads.some((t) => t.projectId === p.id)).map((p) => h('div.project', {}, h('header', {}, h('span.grow.cut', { title: p.loose ? 'Chats without a project folder' : p.path }, p.name),
+      h('button', { title: `New chat in ${p.name}`, 'aria-label': `New chat in ${p.name}`, onclick: () => newChat(p.id) }, '＋'), h('button', { title: 'Project options', 'aria-label': 'Project options', onclick: (e) => menu(e.currentTarget, [{ name: 'Show in Finder', go: () => call('reveal', p.id) }, ...(p.loose ? [] : [{ name: 'Remove from Duo…', go: async () => { if (await call('removeProject', p.id)) go(null); } }])]) }, '···')),
       S.threads.filter((t) => t.projectId === p.id).sort((a, b) => b.updatedAt - a.updatedAt).map((t) => { const a = S.accounts.find((x) => x.id === t.lastAccountId);
         return h('button.thread', { class: view === 'chat' && t.id === cur ? `${speaker(t)} on` : a ? tint(a) : 'plain', onclick: () => go(t.id), oncontextmenu: (e) => menu(e.currentTarget, [{ name: 'Delete chat…', go: () => remove(t.id) }]) }, h('i.dot', { class: `${a ? tint(a) : ''} ${busy(t) ? 'busy' : ''}` }), h('span.grow.cut', {}, t.title), S.asks.some((x) => x.threadId === t.id) ? h('span.tag', {}, 'Asks') : null); })))),
     h('button.totals.plain', { onclick: () => { view = 'accounts'; draw(); }, title: 'Accounts and usage' }, h('div.row', {}, h('b.grow.small', {}, 'Accounts'), h('span.small.dim', {}, S.accounts.filter((a) => a.enabled && a.signedIn).length ? `${S.accounts.filter((a) => a.enabled && a.signedIn).length} active` : 'Add one')), S.accounts.length ? lineUp() : null, group(c)));
   $('.projects').scrollTop = keep;
 }
 async function openProject() { const p = await call('addProject'); if (p) newChat(p.id); }
+// Without a project it starts in no folder, on the main account or the next one with usage left.
 async function newChat(pid) {
-  const id = typeof pid === 'string' ? pid : (project() || S.projects[0] || {}).id; if (!id) { openProject(); return; }
-  const t = thread(); const made = await call('newThread', id, t ? { model: t.model, effort: t.effort, mode: t.mode } : {}); S = await call('state'); await go(made); $('textarea.say')?.focus();
+  if (!S.accounts.length) { view = 'chat'; go(null); return; }
+  const t = thread(); const made = await call('newThread', pid || null, t && pid ? { model: t.model, effort: t.effort, mode: t.mode } : {}); if (!made) return; S = await call('state'); await go(made); $('textarea.say')?.focus();
 }
 async function remove(id) { if (await call('deleteThread', id) && id === cur) go(null); }
 async function go(id) {
@@ -102,6 +103,7 @@ function meeting(e) {
     local ? svg('g', {}, svg('path', { class: `${from} half`, d: lens })) : svg('path', { class: 'lens', d: lens }));
 }
 const step = (e) => [h('i.mark', { class: e.status === 'ok' ? '' : e.status }), h('b', {}, e.name), h('code.grow.cut.dim', {}, e.title.split('\n')[0]), e.status !== 'ok' ? h('span.small.dim', {}, { running: 'Running', error: 'Failed', stopped: 'Stopped' }[e.status]) : null];
+function show(v) { const box = $('textarea.say'); if (box && cur) drafts.set(cur, { ...drafts.get(cur), text: box.value }); view = v; draw(); }
 function entryView(e) {
   if (e.type === 'user') return h('div.user', {}, e.text, e.files && e.files.length ? sent(e.files) : null);
   if (e.type === 'assistant') { const el = md(e.text); const refs = Media.refs(e.text); if (refs.length) el.append(Media.gallery(refs, 'large')); return el; }
@@ -110,7 +112,7 @@ function entryView(e) {
   if (e.type === 'error') return h('div.error', { role: 'alert' }, e.text);
   if (e.type === 'notice') return h('div.notice', {}, e.text);
   if (e.type === 'tool') return h('details.step', {}, h('summary', {}, step(e)), h('div.body', {}, e.diff ? diffView(e.diff) : null, !e.diff && e.title.includes('\n') ? h('pre.out', {}, e.title) : null, e.detail ? h('pre.out', {}, e.detail) : null, e.output ? h('pre.out', {}, e.output) : e.diff || e.detail ? null : h('span.dim', {}, 'No output')));
-  if (e.type === 'helper') return h('details.step', {}, h('summary', {}, h('i.mark', { class: e.status === 'ok' ? '' : e.status }), h('i.dot', { class: tint(S.accounts.find((a) => a.name === e.account && a.provider === e.provider) || { provider: kindOf(e.provider) }) }), h('b.cut', {}, `Helper: ${e.title}`), h('span.grow.cut.dim', {}, [e.model, e.account].filter(Boolean).join(' · ')), h('span.small.dim', {}, e.status === 'running' ? `Working, ${e.steps.length} step${e.steps.length === 1 ? '' : 's'}` : { ok: 'Done', error: 'Failed', stopped: 'Stopped' }[e.status])),
+  if (e.type === 'helper') return h('details.step', {}, h('summary', {}, h('i.mark', { class: e.status === 'ok' ? '' : e.status }), h('i.dot', { class: tint(S.accounts.find((a) => a.name === e.account && a.provider === e.provider) || { provider: kindOf(e.provider) }) }), h('b.cut', {}, `${e.own ? 'Agent' : 'Helper'}: ${e.title}`), h('span.grow.cut.dim', {}, [e.model, e.account].filter(Boolean).join(' · ')), h('span.small.dim', {}, e.status === 'running' ? `Working, ${e.steps.length} step${e.steps.length === 1 ? '' : 's'}` : { ok: 'Done', error: 'Failed', stopped: 'Stopped' }[e.status])),
     h('div.body', {}, h('p.dim', { style: 'white-space:pre-wrap;margin-top:0' }, e.task), e.steps.map((s) => h('div.row.small', {}, step(s))), e.media ? Media.gallery(e.media) : null, e.text ? md(e.text) : null));
   return h('div');
 }
@@ -185,7 +187,8 @@ function modelMenu(at) { const t = thread(); menu(at, [{ name: 'Main account’s
 // ---- chat view ----
 function chips() {
   const t = thread(); const { provider, m } = activeModel(t); const start = S.accounts.find((a) => a.id === t.startWith); const last = S.accounts.find((a) => a.id === t.lastAccountId); const help = findModel(t.helpers); const run = S.running[cur];
-  return h('div.chips', {}, h('button', { title: 'Attach files', 'aria-label': 'Attach files', onclick: async () => attach(await call('pickFiles') || []) }, '＋'),
+  const p = project(); const folder = entries.length ? null : h('button.cut', { title: p.loose ? 'This chat has no project folder' : p.path, onclick: (e) => menu(e.currentTarget, [{ name: 'No folder', note: 'Just a chat', on: !!p.loose, go: () => call('setFolder', cur, null) }, { head: 'Work in a project' }, ...S.projects.filter((x) => !x.loose).map((x) => ({ name: x.name, note: x.path, on: x.id === p.id, go: () => call('setFolder', cur, x.id) })), { name: 'Choose a folder…', go: async () => { const made = await call('addProject'); if (made) call('setFolder', cur, made.id); } }]) }, 'Folder ', h('b', {}, p.loose ? 'none' : p.name));
+  return h('div.chips', {}, h('button', { title: 'Attach files', 'aria-label': 'Attach files', onclick: async () => attach(await call('pickFiles') || []) }, '＋'), folder,
     h('button', { class: t.mode === 'full' ? 'danger' : '', onclick: (e) => menu(e.currentTarget, Object.entries(MODES).map(([k, [name, note]]) => ({ name, note, on: t.mode === k, go: () => set({ mode: k }) }))) }, h('b', {}, MODES[t.mode][0])),
     h('button.modelbtn.cut', { title: 'Choose model', onclick: (e) => modelMenu(e.currentTarget) }, h('i.dot', { class: last && last.provider === provider && (!t.model || t.model.provider === keyOf(last)) ? tint(last) : t.model ? tintOf(t.model.provider) : tintOf(provider) }), h('b', {}, m ? m.name : 'Choose model')),
     h('button', { onclick: (e) => menu(e.currentTarget, ['default', ...((m && m.efforts) || [])].map((x) => ({ name: x === 'xhigh' ? 'Extra high' : x[0].toUpperCase() + x.slice(1), on: t.effort === x, go: () => set({ effort: x }) }))) }, 'Effort ', h('b', {}, t.effort === 'xhigh' ? 'extra high' : t.effort)),
@@ -209,21 +212,30 @@ async function mentions(box) {
   const put = (f) => { const at = box.selectionStart; const s = at - m[2].length; box.setRangeText(`${f} `, s, at, 'end'); el.hidden = true; mention = null; box.focus(); };
   el.hidden = true; el.at = null; menu(box, hits.map((f) => ({ name: f, go: () => put(f) }))); box.focus(); mention = () => put(hits[0]);
 }
+// Messages written while a reply is going on. They stay in sight, and can be changed until they are sent.
+function queued(list) {
+  const back = async (q) => { const x = await call('unqueue', cur, q.id); if (!x) toast('That message has just been sent.'); return x; };
+  return [h('div.row.small', {}, h('b.grow', {}, list.length > 1 ? `${list.length} messages waiting` : 'Message waiting'), h('span.dim', {}, 'Sent when this reply ends'), h('button.line', { title: 'Stop this reply and send now', onclick: () => call('sendNow', cur) }, 'Send now')),
+    ...list.map((q) => h('div.waits', {}, h('span.grow.words', { title: q.text }, q.text || 'Attached files', q.files.length ? h('small.dim', {}, ` · ${q.files.length} file${q.files.length > 1 ? 's' : ''}`) : null),
+      h('button', { onclick: async () => { const x = await back(q); const b = $('textarea.say'); if (!x || !b) return; b.value = [x.text, b.value].filter(Boolean).join('\n\n'); draft().text = b.value; attach(x.files); b.focus(); } }, 'Edit'), h('button', { title: 'Remove', 'aria-label': 'Remove this message', onclick: () => back(q) }, '×')))];
+}
 function dock() {
   const run = S.running[cur]; const w = $('.working'); if (!w) return; const who = speaker(thread()); $('#main').className = who; const end = $('.items').lastElementChild; if (end && !end.who) end.className = `turn ${who}`; headSoon();
-  w.replaceChildren(...(run ? [h('i.dot.busy', { class: who }), S.asks.some((a) => a.threadId === cur) ? 'Waiting for your answer' : run.status || 'Working…', run.queue.length ? h('span', {}, `· ${run.queue.length} waiting to send`) : ''] : []));
-  $('.chips').replaceWith(chips()); Talk.draw();
+  w.replaceChildren(...(run ? [h('i.dot.busy', { class: who }), S.asks.some((a) => a.threadId === cur) ? 'Waiting for your answer' : run.status || 'Working…', h('span')] : []));
+  const wait = $('.queue'); const qkey = run ? run.queue.map((q) => q.id).join() : ''; if (wait.dataset.key !== qkey) { const stick = nearEnd(); wait.dataset.key = qkey; wait.replaceChildren(...(qkey ? queued(run.queue) : [])); if (stick) toEnd(); }
+  const head = $('#main>header .where'); if (head) head.textContent = project().loose ? '' : project().name;
+  $('.chips').replaceWith(chips()); Talk.draw(); Dictate.shown();
   const asks = S.asks.filter((a) => a.threadId === cur); const holder = $('.asks'); const key = asks.map((a) => a.id).join();
   if (holder.dataset.key !== key) { const stick = nearEnd(); holder.dataset.key = key; holder.replaceChildren(...asks.map(askView)); if (stick || asks.length) toEnd(); }
 }
 function chat() {
   const t = thread(); const p = project();
-  if (!t) return S.accounts.length ? h('div.empty', {}, lineUp(), h('h1', {}, 'Choose a project to start'), h('span.dim', {}, 'Every account works in the same folder and follows the same conversation.'), h('button.primary', { onclick: S.projects.length ? newChat : openProject }, S.projects.length ? 'New chat' : 'Open project…')) : h('div.empty', {}, h('h1', {}, 'Add your first plan'), h('span.dim', {}, 'Sign in to any Claude or ChatGPT plans you have, or use models on this Mac. Duo uses them in the order you choose.'), h('div.venn', {}, addMain()), existing());
+  if (!t) return S.accounts.length ? h('div.empty', {}, lineUp(), h('h1', {}, 'What are you working on?'), h('span.dim', {}, 'Just start a chat, or open a project folder to work on its files.'), h('div.row', {}, h('button.primary', { onclick: () => newChat() }, 'New chat'), h('button.line', { onclick: openProject }, 'Open project…'))) : h('div.empty', {}, h('h1', {}, 'Add your first plan'), h('span.dim', {}, 'Sign in to any Claude or ChatGPT plans you have, or use models on this Mac. Duo uses them in the order you choose.'), h('div.venn', {}, addMain()), existing());
   const box = h('textarea.say', { placeholder: 'Ask anything. Type @ to mention a file', 'aria-label': 'Message', value: draft().text, oninput: (e) => { draft().text = e.target.value; mentions(e.target); },
     onkeydown: (e) => { if (e.isComposing) return; if (mention && ['Enter', 'Tab'].includes(e.key)) { e.preventDefault(); mention(); } else if (mention && e.key === 'ArrowDown') { e.preventDefault(); $('#pop button')?.focus(); } else if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } },
     onpaste: async (e) => { for (const f of e.clipboardData.files) { e.preventDefault(); const path = duo.pathOf(f); if (path) attach([{ path }]); else if (f.type.startsWith('image/')) { const r = new FileReader(); r.onload = async () => { const s = await call('saveImage', r.result); if (s) attach([s]); }; r.readAsDataURL(f); } } } });
-  return [h('header', {}, h('input.title', { value: t.title, 'aria-label': 'Chat title', onchange: (e) => set({ title: e.target.value.trim() || 'New chat' }) }), h('span.dim.small.grow.cut', { title: p.path }, p.name), h('button', { onclick: () => panel('changes') }, 'Changes'), h('button', { onclick: () => panel('files') }, 'Files'), h('button', { onclick: () => panel('notes') }, 'Notes')),
-    h('div.log', { onscroll: () => { headSoon(); Media.scrolled(); } }, h('div.items'), h('div.asks')), h('div.dock', {}, h('div.col', {}, h('div.working', { role: 'status' }), h('div.composer', {}, h('div.pending'), box, h('div.chips'))))];
+  return [h('header', {}, h('input.title', { value: t.title, 'aria-label': 'Chat title', onchange: (e) => set({ title: e.target.value.trim() || 'New chat' }) }), h('span.dim.small.grow.cut.where', { title: p.loose ? '' : p.path }, p.loose ? '' : p.name), h('button', { onclick: () => panel('changes') }, 'Changes'), h('button', { onclick: () => panel('files') }, 'Files'), h('button', { onclick: () => panel('notes') }, 'Notes')),
+    h('div.log', { onscroll: () => { headSoon(); Media.scrolled(); } }, h('div.items'), h('div.asks')), h('div.dock', {}, h('div.col', {}, h('div.working', { role: 'status' }), h('div.queue'), h('div.composer', {}, h('div.pending'), box, Dictate.wave(), h('div.chips'))))];
 }
 
 // ---- accounts view ----
@@ -293,18 +305,25 @@ async function drawPanel() {
 // ---- drawing and updates ----
 function draw(end) {
   $('#main').className = view === 'chat' && thread() ? speaker(thread()) : 'plain';
+  $('#app').classList.toggle('slim', localStorage.side === 'off'); $('#sidebtn').setAttribute('aria-expanded', String(localStorage.side !== 'off'));
   localStorage.view = view; side(); loginSheet(); const main = $('#main'); const top = $('.page') ? $('.page').scrollTop : 0;
-  if (view === 'accounts') { main.replaceChildren(...accountsPage()); $('.page').scrollTop = top; } else { const c = chat(); main.replaceChildren(...[c].flat()); if (thread()) { nodes.clear(); const groups = new Set(); entries.forEach((e) => putEntry(e, false, groups)); groups.forEach((g) => Steps.paint(g, Media.gallery)); toEnd(); drawFiles(); dock(); if (end) toEnd(); } }
-  drawPanel();
+  if (PAGES[view]) { const same = draw.page === view; main.replaceChildren(...PAGES[view]()); $('.page').scrollTop = same ? top : 0; } else { const c = chat(); main.replaceChildren(...[c].flat()); if (thread()) { nodes.clear(); const groups = new Set(); entries.forEach((e) => putEntry(e, false, groups)); groups.forEach((g) => Steps.paint(g, Media.gallery)); toEnd(); drawFiles(); dock(); if (end) toEnd(); } }
+  draw.page = view; drawPanel();
 }
+function sidebar() { localStorage.side = localStorage.side === 'off' ? 'on' : 'off'; draw(); }
+$('#sidebtn').addEventListener('click', sidebar);
+const PAGES = { accounts: accountsPage, settings: Look.page, agents: Agents.page };
+if (!PAGES[view]) view = 'chat';
 let typing;
 duo.on(async (m) => {
+  // Not when the user stopped it, when a queued message follows at once, or when the reply was read aloud.
+  if (m.type === 'finished' && !m.stopped && !m.more && !Talk.active()) Sounds.play('done');
   if (m.type === 'state') {
-    S = m.state; side(); loginSheet();
-    if (view === 'accounts') { const a = document.activeElement; if (a && a.matches('.page input.name, .page select')) { typing = true; a.addEventListener('blur', () => { typing = false; if (view === 'accounts') draw(); }, { once: true }); } else draw(); } else if (cur && !thread()) go(null); else if (thread() && $('.chips')) { dock(); const t = $('input.title'); if (t && t !== document.activeElement) t.value = thread().title; } else draw();
-  } else if (m.type === 'entry' && m.threadId === cur) { const i = entries.findIndex((e) => e.id === m.entry.id); if (i < 0) entries.push(m.entry); else entries[i] = m.entry; if (view === 'chat') putEntry(m.entry, true); } else if (m.type === 'delta') { if (view === 'chat') delta(m); } else if (m.type === 'status') { if (S.running[m.threadId]) { S.running[m.threadId].status = m.text; if (m.threadId === cur && view === 'chat') { const w = $('.working'); if (w && w.childNodes[1]) w.childNodes[1].textContent = m.text || 'Working…'; } } } else if (m.type === 'finished' && m.threadId === cur) { for (const s of streams.values()) { const g = s.el.closest('.steps'); s.el.remove(); if (g) Steps.paint(g, Media.gallery); } streams.clear(); delete fileCache[project()?.id]; if (tab === 'changes') drawPanel(); } else if (m.type === 'unsent') { const text = m.items.map((x) => x.text).join('\n\n'); const d = drafts.get(m.threadId) || { text: '', files: [] }; d.text = [text, d.text].filter(Boolean).join('\n\n'); d.files = [...(d.files || []), ...m.items.flatMap((x) => x.files)]; drafts.set(m.threadId, d); if (m.threadId === cur && $('textarea.say')) { $('textarea.say').value = d.text; drawFiles(); } } else if (m.type === 'dictation') Dictate.event(m.event); else if (m.type === 'voice') Talk.event(m.event); else if (m.type === 'goto') { if (S) go(m.threadId); else cur = m.threadId; } else if (m.type === 'menu') { if (m.action === 'new') newChat(); if (m.action === 'project') openProject(); if (m.action === 'dictate') Dictate.toggle(); if (m.action === 'voice') Talk.toggle(); if (m.action === 'accounts') { view = 'accounts'; draw(); } if (m.action === 'panel') panel(tab || 'changes'); if (m.action === 'model' && $('.modelbtn')) modelMenu($('.modelbtn')); }
+    S = m.state; Look.apply(); side(); loginSheet();
+    if (view === 'agents') Agents.draw(); else if (PAGES[view]) { const a = document.activeElement; if (a && a.matches('.page input, .page select')) { typing = true; a.addEventListener('blur', () => { typing = false; if (PAGES[view]) draw(); }, { once: true }); } else draw(); } else if (cur && !thread()) go(null); else if (thread() && $('.chips')) { dock(); const t = $('input.title'); if (t && t !== document.activeElement) t.value = thread().title; } else draw();
+  } else if (m.type === 'entry' && m.entry.type === 'helper' && Agents.note(m) && m.threadId !== cur) { /* shown on the agents page */ } else if (m.type === 'entry' && m.threadId === cur) { const i = entries.findIndex((e) => e.id === m.entry.id); if (i < 0) entries.push(m.entry); else entries[i] = m.entry; if (view === 'chat') putEntry(m.entry, true); } else if (m.type === 'delta') { if (view === 'chat') delta(m); } else if (m.type === 'status') { if (S.running[m.threadId]) { S.running[m.threadId].status = m.text; if (m.threadId === cur && view === 'chat') { const w = $('.working'); if (w && w.childNodes[1]) w.childNodes[1].textContent = m.text || 'Working…'; } } } else if (m.type === 'finished' && m.threadId === cur) { for (const s of streams.values()) { const g = s.el.closest('.steps'); s.el.remove(); if (g) Steps.paint(g, Media.gallery); } streams.clear(); delete fileCache[project()?.id]; if (tab === 'changes') drawPanel(); } else if (m.type === 'unsent') { const text = m.items.map((x) => x.text).join('\n\n'); const d = drafts.get(m.threadId) || { text: '', files: [] }; d.text = [text, d.text].filter(Boolean).join('\n\n'); d.files = [...(d.files || []), ...m.items.flatMap((x) => x.files)]; drafts.set(m.threadId, d); if (m.threadId === cur && $('textarea.say')) { $('textarea.say').value = d.text; drawFiles(); } } else if (m.type === 'dictation') Dictate.event(m.event); else if (m.type === 'voice') Talk.event(m.event); else if (m.type === 'goto') { if (S) go(m.threadId); else cur = m.threadId; } else if (m.type === 'menu') { if (m.action === 'new') newChat(); if (m.action === 'project') openProject(); if (m.action === 'dictate') Dictate.toggle(); if (m.action === 'voice') Talk.toggle(); if (PAGES[m.action]) show(m.action); if (m.action === 'sidebar') sidebar(); if (m.action === 'panel') panel(tab || 'changes'); if (m.action === 'model' && $('.modelbtn')) modelMenu($('.modelbtn')); }
 });
 document.addEventListener('dragover', (e) => e.preventDefault());
 document.addEventListener('drop', async (e) => { if (e.defaultPrevented || !e.dataTransfer.files.length) return; e.preventDefault(); const list = [...e.dataTransfer.files].map((f) => ({ path: duo.pathOf(f) })); if (view === 'chat' && thread()) attach(list); else { const p = await call('dropProject', list[0].path); if (p) { S = await call('state'); newChat(p.id); } } });
 setInterval(() => { if (S && !typing) side(); }, 60000);
-(async () => { S = await call('state'); if (cur && !thread()) cur = null; if (!cur && S.threads[0]) cur = S.threads[0].id; if (!S.accounts.length) view = 'chat'; if (cur) entries = await call('entries', cur) || []; draw(true); })();
+(async () => { S = await call('state'); Look.apply(); if (cur && !thread()) cur = null; if (!cur && S.threads[0]) cur = S.threads[0].id; if (!S.accounts.length && view !== 'settings') view = 'chat'; if (cur) entries = await call('entries', cur) || []; draw(true); })();
