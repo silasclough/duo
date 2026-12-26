@@ -66,6 +66,7 @@ function askLine(ask) {
   const command = ['Bash', 'Command'].includes(ask.name);
   if (command && (what.length > 90 || what.includes('\n') || RISKY.test(what))) return { text: 'I need your OK for a command. Please check it on the screen and click to allow it.', voice: false };
   if (command) return { text: `Can I run this command? ${what}`, voice: true };
+  if (ask.detail && /^mcp__/.test(ask.name)) return { text: 'I need your OK to use a tool. Please check it on the screen and click to allow it.', voice: false };
   return { text: `Can I use ${ask.name}${what ? ` on ${clean(what).slice(0, 80)}` : ''}?`, voice: true };
 }
 // Returns the answer to send, or null when it was not clear enough.

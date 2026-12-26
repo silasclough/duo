@@ -22,24 +22,33 @@ function line(e) {
 function catchUp(entries, { budget = 70000 } = {}) {
   const lines = entries.map((e) => ({ e, text: line(e) })).filter((x) => x.text);
   if (!lines.length) return '';
-  // Newest first until the budget is used, but the user's own requests always stay.
-  let left = budget;
+  const paths = [...new Set(entries.filter((e) => e.type === 'tool').flatMap((e) => e.paths || []))];
+  const changed = paths.length ? clip(`FILES CHANGED SO FAR: ${paths.slice(0, 80).join(', ')}`, Math.floor(budget / 8)) : '';
+  const GAP = '[… earlier steps left out …]';
+  let left = budget - changed.length;
   const keep = new Set();
-  lines.forEach((x, i) => {
-    if (x.e.type === 'user') { x.text = clip(x.text, 2500); }
-    if (x.e.type === 'user' && (i === 0 || lines.length - i < 200)) { keep.add(i); left -= x.text.length; }
-  });
-  for (let i = lines.length - 1; i >= 0 && left > 0; i -= 1) {
+  const take = (i) => { keep.add(i); left -= lines[i].text.length + 2; };
+  for (const x of lines) if (x.e.type === 'user') x.text = clip(x.text, 2500);
+  // The first request and the newest ones matter most, then the latest work. Every gap costs a little too.
+  const asked = lines.map((x, i) => i).filter((i) => lines[i].e.type === 'user').reverse();
+  if (asked.length) take(asked[0]);
+  if (asked.length > 1) take(asked[asked.length - 1]);
+  const half = left / 2;
+  for (const i of asked) { if (keep.has(i)) continue; if (left - lines[i].text.length - GAP.length - 4 < half) break; take(i); left -= GAP.length + 2; }
+  left -= 2 * (GAP.length + 2);
+  let said = false; // the latest reply is shortened rather than left out
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
     if (keep.has(i)) continue;
-    if (lines[i].text.length > left) break;
-    keep.add(i); left -= lines[i].text.length;
+    const reply = lines[i].e.type === 'assistant';
+    if (reply && !said && left > 400) lines[i].text = clip(lines[i].text, left - 60);
+    if (lines[i].text.length + 2 > left) break;
+    take(i); said = said || reply;
   }
   const out = []; let gap = false;
   lines.forEach((x, i) => {
-    if (keep.has(i)) { out.push(x.text); gap = false; } else if (!gap) { out.push('[… earlier steps left out …]'); gap = true; }
+    if (keep.has(i)) { out.push(x.text); gap = false; } else if (!gap) { out.push(GAP); gap = true; }
   });
-  const changed = [...new Set(entries.filter((e) => e.type === 'tool').flatMap((e) => e.paths || []))];
-  if (changed.length) out.push(`FILES CHANGED SO FAR: ${changed.slice(0, 80).join(', ')}`);
+  if (changed) out.push(changed);
   return out.join('\n\n');
 }
 

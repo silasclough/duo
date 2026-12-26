@@ -25,7 +25,7 @@ function route({ accounts, thread, settings, usage, blocks, models, tried = new 
   if (isLocal(provider) || (asked && asked.provider === 'local')) {
     if (!asked || !usable.includes(asked)) return { pick: null, waiting: [], reason: 'local', account: asked };
     if (tried.has(asked.id)) return { pick: null, waiting: [], reason: 'limits' };
-    return { first: asked, pick: { account: asked, model: modelFor(asked, thread, settings) }, next: null, waiting: [], missingProvider: false, reason: null };
+    return { first: asked, pick: { account: asked, model: modelFor(asked, thread, settings) }, next: null, waiting: [], passed: [], missingProvider: false, reason: null };
   }
   if (!usable.length) return { pick: null, waiting: [], reason: 'none' };
   let start = usable.findIndex((a) => a.id === thread.startWith);
@@ -40,14 +40,15 @@ function route({ accounts, thread, settings, usage, blocks, models, tried = new 
   }
   if (settings.switchMode === 'off') order = order.slice(0, 1);
   const waiting = [];
+  let passed = []; // accounts ahead of the pick that are out
   const ready = [];
   for (const a of order) {
     const model = modelFor(a, thread, settings);
     const b = blockedBy(usage[a.id], blocks[a.id], describeModel(models, modelKey(a), model), settings.threshold, now);
     if (b) waiting.push({ account: a, ...b });
-    else if (!tried.has(a.id)) ready.push({ account: a, model });
+    else if (!tried.has(a.id)) { if (!ready.length) passed = [...waiting]; ready.push({ account: a, model }); }
   }
-  return { first: order[0], pick: ready[0] || null, next: ready[1] || null, waiting, missingProvider, reason: ready.length ? null : 'limits' };
+  return { first: order[0], pick: ready[0] || null, next: ready[1] || null, waiting, passed, missingProvider, reason: ready.length ? null : 'limits' };
 }
 
 module.exports = { modelKey, isLocal, route, modelFor, describeModel };

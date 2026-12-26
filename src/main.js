@@ -182,9 +182,13 @@ app.whenReady().then(() => {
   engine.on('state', pushState); engine.on('ask', pushState); engine.on('ask-gone', pushState); engine.on('queue', pushState);
   for (const t of ['entry', 'delta', 'status', 'unsent', 'finished']) engine.on(t, (m) => push({ type: t, ...m }));
   const alert = (threadId, body) => {
-    if (win.isFocused() || !Notification.isSupported()) return;
+    const open = win && !win.isDestroyed(); // the window can be closed while a chat works on
+    if ((open && win.isFocused()) || !Notification.isSupported()) return;
     const n = new Notification({ title: (store.thread(threadId) || {}).title || 'Duo', body });
-    n.on('click', () => { win.show(); push({ type: 'goto', threadId }); }); n.show();
+    n.on('click', () => {
+      if (win && !win.isDestroyed()) { win.show(); push({ type: 'goto', threadId }); return; }
+      createWindow(); win.webContents.once('did-finish-load', () => push({ type: 'goto', threadId }));
+    }); n.show();
   };
   engine.on('ask', ({ threadId }) => alert(threadId, 'Needs your answer')); engine.on('finished', ({ threadId }) => alert(threadId, 'Finished'));
   const send = (action) => () => push({ type: 'menu', action });

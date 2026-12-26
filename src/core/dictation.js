@@ -62,15 +62,16 @@ class Dictation extends EventEmitter {
   // Loads Parakeet while the user is still talking, so the wait at the end is short.
   warm() {
     clearTimeout(this.cool);
-    if (this.model || !fs.existsSync(this.python)) return;
+    if (this.model || !fs.existsSync(this.python) || Date.now() < (this.retry || 0)) return;
     const proc = spawn(this.python, ['-I', this.script], { stdio: ['pipe', 'pipe', 'ignore'] });
-    const m = { proc, waiting: [] };
+    const m = { proc, waiting: [], up: false };
     this.model = m;
     m.ready = new Promise((ok, no) => { m.waiting.push({ ok, no }); });
-    m.ready.catch(() => {});
+    m.ready.then(() => { m.up = true; }, () => {});
     proc.stdin.on('error', () => {});
     readline.createInterface({ input: proc.stdout }).on('line', (l) => { const w = m.waiting.shift(); if (w) w.ok(JSON.parse(l)); });
-    const end = () => { if (this.model === m) this.model = null; for (const w of m.waiting.splice(0)) w.no(new Error('Parakeet stopped.')); };
+    const end = () => { if (this.model === m) { this.model = null; if (!m.up) this.retry = Date.now() + 60000; } // not set up properly: do not start it over and over
+      for (const w of m.waiting.splice(0)) w.no(new Error('Parakeet stopped.')); };
     proc.on('error', end); proc.on('close', end);
   }
   async improve(file) {

@@ -9,6 +9,6 @@ One Mac app for all your Claude and ChatGPT plans, plus local models from LM Stu
 
 Pictures and videos (`src/core/media.js`, `src/ui/media.js`) show inside chats when a step returns or makes one, or a reply names one. Copies of returned pictures are kept in `media/<chat>` in the data folder and go to the Trash with the chat. Nothing is loaded from the web. `src/ui/steps.js` folds steps in a row into one line.
 
-Dictation (`native/dictate.swift`, `src/core/dictation.js`, `src/ui/dictate.js`) runs on this Mac: Apple's recognition shows words live, then Parakeet corrects the passage. `scripts/setup-parakeet.sh` sets up Parakeet; without it Duo uses Apple's alone. Needs macOS 26.
+Dictation (`native/dictate.swift`, `src/core/dictation.js`, `src/ui/dictate.js`) runs on this Mac: Apple's recognition shows words live, then Parakeet corrects the passage. `scripts/setup-parakeet.sh` sets up Parakeet and the Kokoro voice and downloads their models; without it Duo uses Apple's alone. Needs macOS 26.
 
 Voice mode (`native/voice.swift`, `src/core/voice.js`, `src/core/spoken.js`, `src/ui/voice.js`) uses the same recognition plus the Kokoro voice in `~/Library/Application Support/Duo/kokoro` (falls back to a Mac voice). `npx electron test/voice.js shots` holds whole spoken conversations with recorded speech.

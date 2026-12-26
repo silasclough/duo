@@ -11,13 +11,17 @@ const MODES = { ask: 'default', edits: 'acceptEdits', plan: 'plan', full: 'bypas
 
 function describeTool(name, input = {}) {
   const i = input;
+  const main = ['command', 'file_path', 'notebook_path', 'pattern', 'url', 'query', 'description', 'skill'].find((k) => i[k]);
   const title = i.command || i.file_path || i.notebook_path || i.pattern || i.url || i.query || i.description || i.skill || '';
   const paths = ['Edit', 'Write', 'NotebookEdit', 'MultiEdit'].includes(name) ? [i.file_path || i.notebook_path].filter(Boolean) : [];
   let diff = null;
   if (name === 'Edit' && i.old_string != null) {
     diff = [...String(i.old_string).split('\n').map((l) => `-${l}`), ...String(i.new_string).split('\n').map((l) => `+${l}`)].join('\n');
   } else if (name === 'Write' && i.content != null) diff = String(i.content).split('\n').map((l) => `+${l}`).join('\n');
-  const detail = title ? '' : JSON.stringify(i, null, 2).slice(0, 4000);
+  // Whatever the title and the diff leave out, so a permission question never hides part of the request.
+  const shown = new Set([main, ...(diff == null ? [] : name === 'Edit' ? ['old_string', 'new_string'] : ['content'])]);
+  const rest = JSON.stringify(Object.fromEntries(Object.entries(i).filter(([k]) => !shown.has(k))), null, 2);
+  const detail = rest.length > 20000 ? `${rest.slice(0, 20000)}\n[… ${rest.length - 20000} more characters not shown …]` : rest;
   return { name, title: String(title), paths, diff: diff && diff.slice(0, 40000), detail: detail === '{}' ? '' : detail };
 }
 

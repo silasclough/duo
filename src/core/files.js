@@ -45,6 +45,11 @@ function read(root, rel) {
   if (buf.subarray(0, 8000).includes(0)) return { text: null, why: 'This file is not text.' };
   return { text: buf.toString('utf8') };
 }
+// Drops git's header. Only lines above the first change count: a removed "-- note" looks like one too.
+function body(diff) {
+  const l = diff.split('\n'); const at = l.findIndex((x) => x.startsWith('@@'));
+  return (at >= 0 ? l.slice(at) : l.filter((x) => !/^(diff --git|index |--- |\+\+\+ |new file|deleted file)/.test(x))).join('\n').slice(0, 60000);
+}
 async function changes(root) {
   const status = await git(root, ['status', '--porcelain=v1', '-z', '-uall']);
   if (status == null) return { git: false, files: [] };
@@ -60,7 +65,7 @@ async function changes(root) {
   const base = await git(root, ['rev-parse', '--verify', '-q', 'HEAD']) ? ['HEAD'] : ['--cached'];
   for (const f of files) {
     const diff = await git(top, ['diff', '--no-ext-diff', '--no-textconv', ...base, '--', f.path]);
-    if (diff) f.diff = diff.split('\n').filter((l) => !/^(diff --git|index |--- |\+\+\+ |new file|deleted file)/.test(l)).join('\n').slice(0, 60000);
+    if (diff) f.diff = body(diff);
     else if (f.kind === 'new') { try { const r = read(fs.realpathSync(top), f.path); f.diff = r.text == null ? r.why : r.text.slice(0, 60000).split('\n').map((l) => `+${l}`).join('\n'); } catch { f.diff = ''; } }
   }
   return { git: true, files };

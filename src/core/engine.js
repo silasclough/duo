@@ -9,7 +9,7 @@ const { EventEmitter } = require('events');
 const { newId } = require('./store');
 const { ClaudeSession } = require('./claude');
 const { CodexSession } = require('./codex');
-const { route, describeModel, modelKey } = require('./router');
+const { route, describeModel, modelKey, isLocal } = require('./router');
 const { explain } = require('./local');
 const { mergeClaudeLive } = require('./usage');
 const { buildPrompt, CONTINUE_SAME } = require('./handoff');
@@ -38,6 +38,7 @@ class Engine extends EventEmitter {
   // ---- shared record ----
   push(threadId, entry) {
     const e = { id: newId(), ts: Date.now(), ...entry };
+    if (!this.store.thread(threadId)) return e; // deleted while it was working: do not write its file again
     this.store.getEntries(threadId).push(e);
     this.touch(threadId, e);
     return e;
@@ -81,7 +82,10 @@ class Engine extends EventEmitter {
   helperTool(threadId) {
     let token = [...this.tokens].find(([, t]) => t === threadId)?.[0];
     if (!token) { token = crypto.randomBytes(24).toString('hex'); this.tokens.set(token, threadId); }
-    const models = Object.values(this.store.data.models).flat().map((m) => ({ id: m.id, name: m.name }));
+    const chosen = (this.store.thread(threadId).helpers || {}).provider;
+    // A local account set to "ask first" is only offered when the user picked it for helpers.
+    const offered = ([key]) => !isLocal(key) || key === chosen || this.store.data.accounts.some((a) => modelKey(a) === key && a.enabled && a.signedIn && !a.askFirst);
+    const models = Object.entries(this.store.data.models).filter(offered).flatMap(([, l]) => l).map((m) => ({ id: m.id, name: m.name }));
     return {
       command: this.nodeBin, args: [path.join(__dirname, 'helper-server.js').replace('app.asar', 'app.asar.unpacked')],
       env: { ELECTRON_RUN_AS_NODE: '1', DUO_SOCKET: this.socket, DUO_TOKEN: token, DUO_MODELS: JSON.stringify(models) },
@@ -101,7 +105,7 @@ class Engine extends EventEmitter {
 
   async mayUse(threadId, run, r, what) {
     const { account, model } = r.pick;
-    const names = r.waiting.map((w) => w.account.name);
+    const names = r.passed.map((w) => w.account.name);
     const list = this.store.data.models[modelKey(account)] || [];
     const m = list.find((x) => x.id === model) || list.find((x) => x.isDefault);
     const here = account.provider === 'local' && /^https?:\/\/(localhost|127\.|\[::1\])/.test(account.url);
@@ -181,6 +185,7 @@ class Engine extends EventEmitter {
   // Pictures a step returned (copied, because the original may be temporary) or made. Never worth failing a chat over.
   mediaDir(threadId) { return path.join(this.store.root, 'media', threadId); }
   pictures(threadId, e, made = []) {
+    if (!this.store.thread(threadId)) return [];
     let copies = [];
     try { copies = media.save(this.mediaDir(threadId), e.images || []); } catch (x) { this.emit('problem', x.message); }
     return [...(e.media || []), ...copies, ...made];
@@ -268,7 +273,7 @@ class Engine extends EventEmitter {
       const { account, model } = r.pick;
       const last = thread.lastAccountId && this.store.account(thread.lastAccountId);
       // Only moves caused by a limit are questioned, not an account the user picked or is already on.
-      if (account.askFirst && !(last && last.id === account.id) && (continuing || r.waiting.length)) {
+      if (account.askFirst && !(last && last.id === account.id) && (continuing || r.passed.length)) {
         if (!await this.mayUse(id, run, r, what)) { if (run.stopped) break; declined = account.name; tried.add(account.id); continue; }
       }
       if (last && last.id !== account.id) {
@@ -411,13 +416,14 @@ class Engine extends EventEmitter {
     const card = this.push(thread.id, { type: 'helper', title: t.title || 'Task', task: t.task, model: '', account: '', provider: model.provider, status: 'running', steps: [], text: '' });
     const record = [{ type: 'user', text: task }];
     // Helpers cannot stop to ask, so they leave "ask first" accounts alone unless already agreed to.
-    const agreed = (a) => !a.askFirst || a.id === thread.lastAccountId || (model.provider === modelKey(a) && a.provider === 'local');
+    const agreed = (a) => !a.askFirst || a.id === thread.lastAccountId || (a.provider === 'local' && modelKey(a) === (thread.helpers || {}).provider); // picked by the user, not by the lead assistant
     const tried = new Set(d.accounts.filter((a) => !agreed(a)).map((a) => a.id));
     let again = false;
     for (;;) {
       const r = this.route(pseudo, tried);
       if (run.stopped || !r.pick) {
-        card.status = run.stopped ? 'stopped' : 'error'; card.text = run.stopped ? 'Stopped.' : this.whyNone(r);
+        card.status = run.stopped ? 'stopped' : 'error'; const held = !run.stopped && isLocal(model.provider) && d.accounts.find((a) => modelKey(a) === model.provider && a.signedIn && !agreed(a));
+        card.text = run.stopped ? 'Stopped.' : held ? `${held.name} is set to ask you first, so a helper cannot use it by itself. Choose it under Helpers to allow it.` : this.whyNone(r);
         this.touch(thread.id, card);
         return card.text;
       }
@@ -425,6 +431,7 @@ class Engine extends EventEmitter {
       Object.assign(card, { model: this.modelName(account, m), account: account.name, provider: account.provider });
       this.touch(thread.id, card);
       const local = await this.loadLocal(thread.id, account, m).catch((e) => { card.status = 'error'; card.text = e.message; this.touch(thread.id, card); throw e; });
+      if (run.stopped) { if (local) local.done(); continue; } // stopped while the model was loading
       const session = this.open({ account, project, env: local && local.env, model: local ? local.id : m, effort: 'default', mode, threadId: thread.id });
       session.on('error', () => {});
       const steps = new Map();

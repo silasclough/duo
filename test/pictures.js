@@ -32,5 +32,13 @@ app.whenReady().then(async () => {
   if (film) { await js("document.querySelector('#view .next').click()"); await wait(900); const v = JSON.parse(await js("const v=document.querySelector('#view video');v.currentTime=2;await new Promise(r=>setTimeout(r,400));return JSON.stringify({w:v.videoWidth,t:v.currentTime,err:v.error&&v.error.message})")); console.log('video', JSON.stringify(v)); if (v.w !== 640 || v.t < 1.9) fail('video does not play or seek'); await shot('preview-video'); }
   await js("document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))"); if (!await js("return document.querySelector('#view').hidden")) fail('Escape did not close the preview');
   await js('await go(cur)'); await wait(400); if (await js("return document.querySelectorAll('.shot').length") !== (film ? 3 : 2)) fail('pictures missing after reopening');
+  fs.writeFileSync(path.join(proj, '.git-not'), ''); for (const a of [['init', '-q'], ['add', 'app.js'], ['-c', 'user.name=t', '-c', 'user.email=t@example.test', 'commit', '-qm', 'x']]) require('child_process').execFileSync('git', a, { cwd: proj });
+  fs.writeFileSync(path.join(proj, 'app.js'), 'y\n'); await js("tab='';panel('changes')"); await wait(500); await js("document.querySelector('#panel details[data-f=\"app.js\"]').open=true;drawPanel();drawPanel()"); await wait(500);
+  if (await js("return [...document.querySelectorAll('#panel details[open]')].map(d=>d.dataset.f).join()") !== 'app.js') fail('an open change closed on refresh');
+  // the window can be closed while a chat works; what was queued is still sent
+  fs.writeFileSync(path.join(dir, 'fake.json'), JSON.stringify({ email: 'main@example.test', slow: 900 }));
+  await type('slow one'); await wait(250); await js(`const b=document.querySelector('textarea.say');b.value='queued one';b.dispatchEvent(new Event('input'));${button('Queue')}`); await wait(150); BrowserWindow.getAllWindows()[0].close(); await wait(3000);
+  const sent = fs.readFileSync(path.join(dir, 'log.jsonl'), 'utf8'); if (!/"prompt":"queued one"/.test(sent)) fail('a queued message was lost after the window closed');
+  app.emit('activate'); await wait(1200); if (!BrowserWindow.getAllWindows().length) fail('the window did not come back');
   console.log('done'); app.exit(process.exitCode || 0);
 });

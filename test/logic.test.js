@@ -75,3 +75,33 @@ test('spoken answers: only a clear yes allows, and risky commands need a click',
   assert.deepEqual(askAnswer(q, 'The second one.').answers, { 'Which?': ['Red'] }); assert.deepEqual(askAnswer(q, 'blue theme please').answers, { 'Which?': ['Blue theme'] });
   assert.deepEqual(askAnswer(q, 'Something with more green in it, like the old site').answers, { 'Which?': ['Something with more green in it, like the old site'] });
 });
+test('handoff stays inside the budget however much the user wrote', () => {
+  const e = []; for (let i = 0; i < 60; i += 1) e.push({ type: 'user', text: `ASK${i} ${'u'.repeat(2400)}` }, { type: 'assistant', text: `REPLY${i} ${'r'.repeat(4000)}` }, { type: 'tool', name: 'Edit', title: 'x', status: 'ok', paths: [`src/some/long/folder/file${i}.js`] });
+  for (const budget of [8000, 12000, 70000]) { const s = catchUp(e, { budget }); assert.ok(s.length <= budget, `${s.length} of ${budget}`); for (const w of [/ASK0 /, /ASK59 /, /REPLY59 /]) assert.match(s, w); }
+  const short = Array.from({ length: 150 }, (_, i) => ({ type: i % 2 ? 'assistant' : 'user', text: `m${i}` })); assert.doesNotMatch(catchUp(short, { budget: 8000 }), /left out/);
+});
+test('changes keep removed lines that look like a header', async () => {
+  const d = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'duo-g-'))); const g = (...a) => require('child_process').execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.test', ...a], { cwd: d });
+  try {
+    g('init', '-q'); fs.writeFileSync(path.join(d, 'a.sql'), '-- old note\nselect 1;\n'); g('add', '.'); g('commit', '-qm', 'x'); fs.writeFileSync(path.join(d, 'a.sql'), 'select 1;\n++ new\n');
+    const [f] = (await require('../src/core/files').changes(d)).files; assert.equal(f.diff, '@@ -1,2 +1,2 @@\n--- old note\n select 1;\n+++ new\n');
+  } finally { fs.rmSync(d, { recursive: true, force: true }); }
+});
+test('permission questions show the whole request', () => {
+  const { describeTool } = require('../src/core/claude'); const { askLine } = require('../src/core/spoken');
+  const t = describeTool('mcp__mail__send', { description: 'Say hi', to: 'boss@example.test', body: 'I quit' }); assert.equal(t.title, 'Say hi'); assert.match(t.detail, /boss@example/); assert.match(t.detail, /I quit/);
+  assert.equal(askLine({ type: 'permission', ...t }).voice, false); assert.equal(describeTool('Bash', { command: 'ls' }).detail, ''); assert.equal(describeTool('Edit', { file_path: 'a', old_string: 'x', new_string: 'y' }).detail, '');
+  assert.match(describeTool('Edit', { file_path: 'a', old_string: 'x', new_string: 'y', replace_all: true }).detail, /replace_all/);
+});
+test('voice stays quiet after being talked over or skipped', () => {
+  const { Voice } = require('../src/core/voice'); const { EventEmitter } = require('events');
+  const start = () => {
+    const en = new EventEmitter(); en.running = new Map([['t', {}]]); const v = new Voice({ root: os.tmpdir(), data: { settings: {} } }, en, { python: 'x', warm() {} }); const said = [];
+    v.live = { threadId: 't', proc: { stdin: { write: (s) => { const m = JSON.parse(s); if (m.text) said.push(m.text); } } }, readers: new Map(), known: new Set(), hushed: new Set(), making: new Map(), n: 0, gen: 0, ready: true };
+    return { v, said, d: (id, text) => en.emit('delta', { threadId: 't', id, kind: 'assistant', text }), entry: (e) => en.emit('entry', { threadId: 't', entry: e }) };
+  };
+  let x = start(); x.d('a', 'One is here. '); x.v.helper({ type: 'interrupted' }); x.d('a', 'Two is here. '); x.d('b', 'Three is here. '); x.entry({ id: 'e', type: 'assistant', streamId: 'a', text: 'One is here. Two is here. ', cut: true }); assert.deepEqual(x.said, ['One is here.']);
+  x.entry({ id: 'u', type: 'user', text: 'next' }); x.v.live.cut = false; x.d('c', 'Four is here. '); assert.deepEqual(x.said, ['One is here.', 'Four is here.']); clearTimeout(x.v.live.wait);
+  x = start(); x.d('a', 'One is here. '); x.v.hush(); x.entry({ id: 'e', type: 'assistant', streamId: 'a', text: 'One is here. Two is here.' }); x.d('b', 'Next reply. '); assert.deepEqual(x.said, ['One is here.', 'Next reply.']);
+  x = start(); x.d('a', 'One is here. '); x.v.helper({ type: 'interrupted' }); x.v.helper({ type: 'partial', text: '' }); x.d('b', 'It was only a cough. '); assert.deepEqual(x.said, ['One is here.', 'It was only a cough.']);
+});

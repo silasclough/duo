@@ -100,6 +100,28 @@ test('chats', { concurrency: 6 }, async (t) => {
       const starts = list[2].log().filter((l) => l.start && l.argv.includes('--permission-mode')); assert.ok(starts.some((s) => s.argv.includes('default')) && starts.some((s) => s.argv.includes('acceptEdits')));
       assert.ok(starts.every((s) => !s.argv.includes('--mcp-config')));
     }),
+    it('a main account set to ask first is not questioned because a backup is out', [['claude', A], ['claude', B]], {}, async ({ say, engine, list, store }) => {
+      list[0].askFirst = true; store.data.blocks[list[1].id] = { until: Date.now() + 1e6 }; let asked = 0; engine.on('ask', ({ id }) => { asked += 1; setTimeout(() => engine.answer(id, { decision: 'deny' }), 10); });
+      assert.match(last(await say('x'), 'assistant').text, /a@example/); assert.equal(asked, 0);
+    }),
+    it('a helper cannot pick an ask-first local model unless the user did', [['claude', A], ['local', { kind: 'lmstudio' }]], {}, async ({ engine, thread, list, store }) => {
+      const go = async () => { engine.running.set(thread.id, { queue: [], sessions: new Set(), stopped: false }); const r = await engine.delegate(thread.id, [{ title: 'T', task: 'job', model: 'small-coder' }]); engine.running.delete(thread.id); return r; };
+      const offered = () => /small-coder/.test(engine.helperTool(thread.id).env.DUO_MODELS);
+      thread.helpers = { provider: 'claude', id: 'opus' }; assert.equal(offered(), false); assert.match(await go(), /ask you first/); assert.deepEqual(list[1].server.calls, []);
+      thread.helpers = { provider: `local:${list[1].id}`, id: 'small-coder' }; assert.equal(offered(), true); assert.match(await go(), /says hi/);
+      list[1].askFirst = false; thread.helpers = { provider: 'claude', id: 'opus' }; assert.equal(offered(), true); assert.match(await go(), /says hi/); assert.ok(store);
+    }),
+    it('stop while a helper model loads sends nothing and frees the memory', [['claude', A], ['local', { kind: 'lmstudio' }]], {}, async ({ engine, accounts, thread, list, store }) => {
+      const load = accounts.useLocal.bind(accounts); accounts.useLocal = async (...a) => { await new Promise((r) => setTimeout(r, 300)); return load(...a); };
+      thread.helpers = { provider: `local:${list[1].id}`, id: 'small-coder' }; engine.running.set(thread.id, { queue: [], sessions: new Set(), stopped: false });
+      const p = engine.delegate(thread.id, [{ title: 'T', task: 'job', can_edit: true }]); setTimeout(() => engine.stop(thread.id), 100); await p; engine.running.delete(thread.id);
+      assert.equal(list[1].prompts().length, 0); assert.equal(last(store.getEntries(thread.id), 'helper').status, 'stopped');
+      await new Promise((r) => setTimeout(r, 400)); assert.deepEqual(list[1].server.calls, ['load small-coder', 'unload inst-1']);
+    }),
+    it('a chat deleted while it works leaves no file behind', [['claude', A]], {}, async ({ engine, thread, store }) => {
+      const id = thread.id; const over = new Promise((ok) => engine.on('finished', ok)); engine.send(id, 'STALL'); await new Promise((r) => setTimeout(r, 600));
+      engine.stop(id); engine.closeSession(id); const f = store.removeThread(id); fs.rmSync(f, { force: true }); await over; store.flush(); assert.equal(fs.existsSync(f), false);
+    }),
     it('images reach Claude', [['claude', A]], {}, async ({ say, root, list }) => {
       const f = path.join(root, 'a.png'); fs.writeFileSync(f, 'x'); await say('look', [{ path: f }]); assert.match(list[0].prompts()[0].prompt, /^\[image\]\|look/);
     }),

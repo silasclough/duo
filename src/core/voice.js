@@ -34,7 +34,7 @@ class Voice extends EventEmitter {
     const args = ['--voice-mode', dir, '--rate', String(this.prefs.rate)];
     if (process.env.DUO_VOICE_TEST) args.push('--test');
     const proc = spawn(this.dictation.native, args, { env: { ...process.env, DUO_WORDS: this.dictation.words(this.store.data.projects.map((p) => p.name)) }, stdio: ['pipe', 'pipe', 'ignore'] });
-    const on = { threadId, dir, proc, state: 'starting', text: '', readers: new Map(), known: new Set(this.store.getEntries(threadId).map((e) => e.id)), making: new Map(), n: 0, gen: 0, talking: false, cut: false, ask: null, muted: false };
+    const on = { threadId, dir, proc, state: 'starting', text: '', readers: new Map(), known: new Set(this.store.getEntries(threadId).map((e) => e.id)), making: new Map(), n: 0, gen: 0, talking: false, cut: false, hushed: new Set(), ask: null, muted: false };
     this.live = on;
     this.dictation.warm();
     if (this.speakers().length) this.mouth(on);
@@ -70,7 +70,7 @@ class Voice extends EventEmitter {
     const { live: on } = this;
     if (m.type === 'level') { this.emit('event', { threadId: on.threadId, level: m.level, way: m.way }); return; }
     if (m.type === 'ready') on.ready = true;
-    else if (m.type === 'partial') { on.text = m.text; this.dictation.warm(); } else if (m.type === 'speaking') on.talking = true;
+    else if (m.type === 'partial') { on.text = m.text; if (!m.text) on.cut = false; this.dictation.warm(); } else if (m.type === 'speaking') on.talking = true;
     else if (m.type === 'saying') on.saying = m.text; else if (m.type === 'spoken') { on.talking = false; on.saying = ''; } else if (m.type === 'interrupted') { on.cut = this.engine.running.has(on.threadId); this.quiet(); } else if (m.type === 'utterance') { this.said(m).catch((e) => this.emit('event', { threadId: on.threadId, error: e.message })); return; } else if (m.type === 'error') { this.emit('event', { threadId: on.threadId, error: m.message }); this.stop(); return; }
     this.show();
   }
@@ -83,7 +83,7 @@ class Voice extends EventEmitter {
     if (this.live !== on) return;
     const t = better || text; const p = plain(t);
     on.text = '';
-    if (!p) { this.show(); return; }
+    if (!p) { on.cut = false; this.show(); return; }
     if (/^(stop|end|exit|quit|close|turn off|leave) (the )?voice( mode)?$/.test(p)) { this.stop(); return; }
     this.emit('heard', t);
     if (on.ask) { this.reply(t); return; }
@@ -112,7 +112,9 @@ class Voice extends EventEmitter {
   asked({ id, ask }) { const l = askLine(ask); this.live.ask = { id, ask, voice: l.voice }; clearTimeout(this.live.wait); this.speak(l.text); }
   reader(id) {
     const { live: on } = this;
-    if (!on.readers.has(id)) { const gen = on.gen; on.readers.set(id, new Reader((t) => { if (this.live === on && gen === on.gen) this.speak(t); })); }
+    // The rest of a reply that was cut short stays quiet, and so does anything new until what the user is saying has been dealt with.
+    if (on.cut || on.next) on.hushed.add(id);
+    if (!on.readers.has(id)) { const gen = on.hushed.has(id) ? -1 : on.gen; on.readers.set(id, new Reader((t) => { if (this.live === on && gen === on.gen) this.speak(t); })); }
     return on.readers.get(id);
   }
   entry(e) {
@@ -120,7 +122,7 @@ class Voice extends EventEmitter {
     if (on.known.has(e.id)) return;
     on.known.add(e.id);
     if (e.type === 'user') {
-      on.gen += 1; on.readers.clear(); clearTimeout(on.wait);
+      on.gen += 1; on.readers.clear(); on.hushed.clear(); clearTimeout(on.wait);
       on.wait = setTimeout(() => { if (this.live === on && on.state === 'working') this.speak('Working on it.'); }, 7000);
     } else if (e.type === 'assistant') { const r = this.reader(e.streamId || e.id); r.end(e.text); } else if (e.type === 'switch') this.speak(e.why === 'limit' ? `${e.from} ran out. Now on ${e.to}.` : `Now on ${e.to}.`);
     else if (e.type === 'error') this.speak(`There was a problem. ${e.text.split(/(?<=[.!?])\s/).slice(0, 2).join(' ')}`);
@@ -158,7 +160,7 @@ class Voice extends EventEmitter {
     const gone = () => { if (on.mouth !== p) return; on.mouth = null; if (this.live === on) for (const [id, text] of on.making) this.tell({ cmd: 'say', id, text }); on.making.clear(); };
     p.on('error', gone); p.on('close', gone);
   }
-  quiet() { const { live: on } = this; on.gen += 1; on.readers.clear(); on.making.clear(); on.talking = false; on.saying = ''; this.tell({ cmd: 'hush' }); }
+  quiet() { const { live: on } = this; for (const id of on.readers.keys()) on.hushed.add(id); on.gen += 1; on.readers.clear(); on.making.clear(); on.talking = false; on.saying = ''; this.tell({ cmd: 'hush' }); }
   close() { this.stop(); }
 }
 
