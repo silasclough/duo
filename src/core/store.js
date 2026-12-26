@@ -7,7 +7,7 @@ const crypto = require('crypto');
 
 const DEFAULT_SETTINGS = {
   switchMode: 'auto', // auto | off; each account's askFirst says whether to ask before moving to it
-  switchOrder: 'order', // order: follow the account list | model: other accounts with the same model first
+  switchOrder: 'model', // model: other accounts with the chosen model first | strict: exactly the account list. 'order' is from before this was the default
   threshold: 100, // % used at which an account counts as finished
   fallbackModels: { claude: 'opus', codex: '' }, // '' = that provider's default
   shareSetup: true,

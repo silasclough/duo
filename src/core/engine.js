@@ -252,7 +252,7 @@ class Engine extends EventEmitter {
         busy = this.accounts.loaded.has(`${account.id} ${m.id}`) ? null : await this.makeRoom(account, m, threadId);
         if (halt()) return null;
         if (!busy || force) {
-          if (!this.isLoaded(account, m.id)) this.status(threadId, `${account.name} is loading ${m.name}…`);
+          if (!this.isLoaded(account, m.id)) this.status(threadId, `${account.name} is loading ${m.name}. This can take a minute or two.`);
           const l = await this.accounts.useLocal(account, m.id);
           this.accounts.check(account.id).catch(() => {}); // the menu says which model is loaded
           return { id: m.id, ...l };
@@ -399,7 +399,7 @@ class Engine extends EventEmitter {
 
   sinkFor(threadId, account, model, live) {
     const project = this.store.project(this.store.thread(threadId).projectId);
-    const who = { accountId: account.id, provider: account.provider, model };
+    const who = { accountId: account.id, provider: account.provider, model, by: this.modelName(account, model) };
     const tools = new Map(); let said = null;
     const rel = (p) => (p.startsWith(`${project.path}/`) ? p.slice(project.path.length + 1) : p);
     const sink = (e) => {
@@ -464,8 +464,11 @@ class Engine extends EventEmitter {
     const d = this.store.data;
     return route({ accounts: d.accounts, thread, settings: d.settings, usage: d.usage, blocks: d.blocks, models: d.models, tried });
   }
-  // Who would answer the next message as things stand.
-  next(thread) { const { pick } = this.route(thread, new Set()); return pick && { id: pick.account.id, model: this.modelName(pick.account, pick.model) }; }
+  // Who would answer the next message as things stand, and which accounts ahead of that one are used up.
+  next(thread) {
+    const r = this.route(thread, new Set()); const { pick } = r; const out = (pick ? r.passed : r.waiting).map((w) => ({ id: w.account.id, name: w.account.name, until: w.until || null }));
+    return { id: pick ? pick.account.id : null, model: pick ? this.modelName(pick.account, pick.model) : '', modelId: pick ? pick.model : '', out, reason: r.reason, missing: !!r.missingProvider };
+  }
   modelName(account, model) {
     const l = this.store.data.models[modelKey(account)] || [];
     const m = l.find((x) => x.id === model) || l.find((x) => x.isDefault);
@@ -491,6 +494,17 @@ class Engine extends EventEmitter {
     this.begin(threadId, 'Starting…');
     this.follow(thread, this.turn(thread, text, files, voice));
   }
+  // Goes back to just before one of the user's messages. The next one starts from Duo's own record up to there,
+  // because the tools' own conversations still hold what came after it.
+  rewind(threadId, entryId) {
+    const thread = this.store.thread(threadId); if (!thread) throw new Error('That chat is no longer in Duo.');
+    if (this.running.has(threadId)) throw new Error('Wait until this reply is finished, or stop it first.');
+    const list = this.store.getEntries(threadId); const i = list.findIndex((e) => e.id === entryId && e.type === 'user'); if (i < 0) throw new Error('That message is no longer in this chat.');
+    this.closeSession(threadId);
+    this.store.data.skip.chats.push(...Object.values(thread.legs || {}).map((l) => l.id).filter(Boolean)); // or they could come back as chats of their own
+    list.splice(i); thread.legs = {}; const by = list.filter((e) => e.accountId || e.toId).pop(); thread.lastAccountId = by ? by.accountId || by.toId : null;
+    this.store.count(thread, list); this.store.saveThread(threadId); this.store.save(); this.state();
+  }
   // Takes a waiting message back, to edit or drop it. Null if it has just been sent.
   unqueue(threadId, id) {
     const run = this.running.get(threadId); const i = run ? run.queue.findIndex((q) => q.id === id) : -1;
@@ -502,7 +516,7 @@ class Engine extends EventEmitter {
   sendNow(threadId) { const run = this.running.get(threadId); if (run && run.queue.length) { run.now = true; this.stop(threadId); } }
 
   begin(threadId, status) {
-    const run = { queue: [], sessions: new Set(), wake: new Set(), stopped: false, status };
+    const run = { queue: [], sessions: new Set(), wake: new Set(), stopped: false, status, began: Date.now() };
     this.running.set(threadId, run); this.emit('state');
     return run;
   }
@@ -535,6 +549,7 @@ class Engine extends EventEmitter {
     const entries = this.store.getEntries(id);
     if (thread.title === 'New chat') thread.title = (text.trim().split('\n')[0] || 'Attached files').slice(0, 70);
     const userEntry = this.push(id, { type: 'user', text, files, ...(voice ? { voice } : {}) });
+    if (thread.fresh) { delete thread.fresh; thread.createdAt = Date.now(); thread.updatedAt = Date.now(); } // now it belongs in the list
     thread.sentAt = userEntry.ts || Date.now(); used(thread, thread.sentAt); this.store.save();
     const { settings } = this.store.data;
     const tried = new Set();
@@ -557,6 +572,8 @@ class Engine extends EventEmitter {
         const why = out ? 'limit' : lastSwitch && lastSwitch.why === 'limit' && lastSwitch.from === account.name ? 'back' : 'model';
         this.push(id, { type: 'switch', from: last.name, to: account.name, fromId: last.id, toId: account.id, fromProvider: last.provider, provider: account.provider, model: this.modelName(account, model), why });
       }
+      // A new chat whose first choice is used up says so too.
+      if (!last && !continuing && r.passed.length && r.first && r.first.id !== account.id) this.push(id, { type: 'switch', from: r.first.name, to: account.name, fromId: r.first.id, toId: account.id, fromProvider: r.first.provider, provider: account.provider, model: this.modelName(account, model), why: 'limit' });
       thread.lastAccountId = account.id;
       thread.lastModel = this.modelName(account, model);
       this.status(id, `${account.name} is starting…`);
@@ -731,7 +748,7 @@ class Engine extends EventEmitter {
       const halt = run.stopped || ended();
       if (halt || !r.pick) {
         card.status = halt ? 'stopped' : 'error'; const held = !halt && isLocal(model.provider) && d.accounts.find((a) => modelKey(a) === model.provider && a.signedIn && !agreed(a));
-        card.text = halt ? 'Stopped by the user.' : held ? `${held.name} is set to ask you first, so an agent cannot use it by itself. Choose it under Agents to allow it.` : this.whyNone(r);
+        card.text = halt ? 'Stopped by the user.' : held ? `${held.name} is set to ask you first, so an agent cannot use it by itself. Choose it for agents under More to allow it.` : this.whyNone(r);
         this.touch(thread.id, card);
         return card.text;
       }

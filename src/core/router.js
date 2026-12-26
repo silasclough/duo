@@ -35,7 +35,8 @@ function route({ accounts, thread, settings, usage, blocks, models, tried = new 
   const missingProvider = start < 0;
   if (missingProvider) start = 0;
   let order = [...usable.slice(start), ...usable.slice(0, start)];
-  if (settings.switchOrder === 'model' && provider) {
+  // Someone who chose a Claude model gets it from any Claude account with room before another company steps in.
+  if (settings.switchOrder !== 'strict' && provider) {
     order = [...order.filter((a) => a.provider === provider), ...order.filter((a) => a.provider !== provider)];
   }
   if (settings.switchMode === 'off') order = order.slice(0, 1);

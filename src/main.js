@@ -14,7 +14,7 @@ const { Voice } = require('./core/voice');
 const { Media } = require('./core/media');
 const { Remote } = require('./core/remote');
 const { Browser, PAGE } = require('./browser'); const claudeApp = require('./core/claude-app');
-const history = require('./core/claude-history'); const { Follow } = require('./core/claude-follow');
+const { search } = require('./core/search'); const history = require('./core/claude-history'); const { Follow } = require('./core/claude-follow');
 const { Simulator } = require('./core/simulator');
 
 if (process.env.DUO_DATA) app.setPath('userData', process.env.DUO_DATA);
@@ -33,10 +33,11 @@ function snapshot() {
   const d = store.data;
   const login = accounts.login && { accountId: accounts.login.accountId, provider: accounts.login.provider, ready: !!accounts.login.url, manual: !!accounts.login.manualUrl, error: accounts.login.error };
   return {
-    accounts: d.accounts.map((a) => ({ ...a, dir: undefined, usage: d.usage[a.id] || null, block: d.blocks[a.id] || null, weight: planSize(a, d.usage[a.id]) })),
+    // One that is still being added waits until its sign-in is done.
+    accounts: d.accounts.filter((a) => !(login && a.id === login.accountId && !a.signedIn && !a.email)).map((a) => ({ ...a, dir: undefined, usage: d.usage[a.id] || null, block: d.blocks[a.id] || null, weight: planSize(a, d.usage[a.id]) })),
     projects: d.projects, threads: d.threads.map((t) => ({ ...t, legs: undefined, claude: !!(t.legs && t.legs.claude), next: engine.next(t) })), models: d.models, settings: d.settings,
     combined: combine(d.accounts, d.usage), login, privateBrowser: BROWSERS[0] ? BROWSERS[0][0] : null,
-    running: Object.fromEntries([...engine.running].map(([id, r]) => [id, { status: r.status, speed: r.speed || null, queue: r.queue.map((q) => ({ id: q.id, text: q.text, files: q.files })) }])),
+    running: Object.fromEntries([...engine.running].map(([id, r]) => [id, { status: r.status, speed: r.speed || null, began: r.began, queue: r.queue.map((q) => ({ id: q.id, text: q.text, files: q.files })) }])),
     agents: [...engine.agents.values()].filter((a) => a.entry.status === 'running').length,
     asks: [...engine.asks].map(([id, a]) => ({ id, threadId: a.threadId, ask: a.ask })),
     tools: { claude: !!findTool('claude'), codex: !!findTool('codex'), local: !!findTool('claude'), simulator: !!(simulator && simulator.available), claudeApp: claudeApp.there() },
@@ -50,6 +51,7 @@ const trash = async (p) => { if (p && fs.existsSync(p)) await shell.trashItem(p)
 const need = (x, what) => { if (!x) throw new Error(`That ${what} is no longer in Duo.`); return x; };
 const root = (projectId) => fs.realpathSync(need(store.project(projectId), 'project').path);
 
+let looking = 0;
 let found = null; // the last list of Claude Code's chats
 const api = {
   state: () => snapshot(),
@@ -77,8 +79,14 @@ const api = {
     for (const t of threads) await api.dropThread(t.id);
     store.data.projects = store.data.projects.filter((x) => x.id !== id); store.data.skip.folders.push(p.path); store.save(); pushState(); return true;
   },
-  // No project: the chat gets Duo's own plain folder.
-  newThread(projectId, base) { const t = store.addThread(projectId || store.loose().id, base); pushState(); return t.id; },
+  // No project: the chat gets Duo's own plain folder. It stays out of the list (`fresh`) until something is sent, and there is only one such chat.
+  async newThread(projectId, base) {
+    for (const t of store.data.threads.filter((x) => x.fresh && !engine.running.has(x.id))) await api.dropThread(t.id);
+    const t = store.addThread(projectId || store.loose().id, base); t.fresh = true; pushState(); return t.id;
+  },
+  search: (text) => { looking += 1; const mine = looking; return search(store, String(text).slice(0, 200), () => mine !== looking); },
+  // Replaces one of the user's messages and everything after it.
+  redo(id, entryId, text, list) { engine.rewind(id, String(entryId)); push({ type: 'synced', threadId: id }); api.send(id, text, list); },
   setFolder(id, projectId) { const t = need(store.thread(id), 'chat'); if (store.getEntries(id).length) throw new Error('This chat has already started in its folder. Start a new chat to use another one.'); t.projectId = projectId ? need(store.project(projectId), 'project').id : store.loose().id; store.save(); pushState(); },
   async dropThread(id) { engine.stop(id); engine.closeSession(id); browser.close(id); simulator.forget(id); await trash(store.removeThread(id)); await trash(engine.mediaDir(id)); pushState(); },
   async deleteThread(id) {
@@ -100,6 +108,7 @@ const api = {
     for (const k of ['title', 'model', 'effort', 'mode', 'startWith', 'helpers']) if (k in change) t[k] = change[k];
     if ('fast' in change) t.fast = !!change.fast;
     if ('pinned' in change) t.pinned = !!change.pinned;
+    if ('title' in change || t.pinned) delete t.fresh; // someone who names a chat wants to keep it
     store.save(); pushState();
   },
   send(id, text, list) { engine.send(id, String(text), (list || []).map((f) => ({ path: String(f.path) }))); },
@@ -244,6 +253,11 @@ function createWindow() {
   if (process.env.DUO_SHOT) win.webContents.setAudioMuted(true); // tests stay quiet
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (e) => e.preventDefault());
+  // Right-click on selected text or in a text box. The page has its own menus for chats and messages.
+  win.webContents.on('context-menu', (_e, p) => {
+    const can = p.editFlags; const items = p.isEditable ? [...p.dictionarySuggestions.map((word) => ({ label: word, click: () => win.webContents.replaceMisspelling(word) })), ...(p.dictionarySuggestions.length ? [{ type: 'separator' }] : []), { role: 'cut', enabled: can.canCut }, { role: 'copy', enabled: can.canCopy }, { role: 'paste', enabled: can.canPaste }, { role: 'selectAll' }] : p.selectionText.trim() ? [{ role: 'copy' }] : [];
+    if (items.length) Menu.buildFromTemplate(items).popup({ window: win });
+  });
   win.webContents.session.setPermissionRequestHandler((_w, _p, cb) => cb(false));
   win.on('close', () => { browser.place(null, null); simulator.watch(null); }); // its pages outlive the window
   win.once('ready-to-show', () => { if (splash) splash.ready(); else if (!process.env.DUO_SHOT) win.show(); });
@@ -283,10 +297,11 @@ app.whenReady().then(() => {
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     { label: 'Duo', submenu: [{ role: 'about' }, { type: 'separator' }, { label: 'Settings…', accelerator: 'Cmd+,', click: send('settings') }, { type: 'separator' }, { role: 'services' }, { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }, { role: 'quit' }] },
     { label: 'File', submenu: [{ label: 'New Chat', accelerator: 'Cmd+N', click: send('new') }, { label: 'Open Project…', accelerator: 'Cmd+O', click: send('project') }, { type: 'separator' }, { label: 'Accounts', accelerator: 'Cmd+Shift+A', click: send('accounts') }, { role: 'close' }] },
-    { role: 'editMenu' },
-    { label: 'Chat', submenu: [{ label: 'Dictate', accelerator: 'Cmd+Shift+D', click: send('dictate') }, { label: 'Voice Mode', accelerator: 'Cmd+Shift+V', click: send('voice') }] },
-    { label: 'View', submenu: [{ label: 'Choose Model', accelerator: 'Cmd+Shift+M', click: send('model') }, { label: 'Show or Hide Sidebar', accelerator: 'Cmd+B', click: send('sidebar') }, { label: 'Show Side Panel', accelerator: 'Cmd+Shift+B', click: send('panel') }, { label: 'Agents', accelerator: 'Cmd+Shift+G', click: send('agents') }, { label: 'Browser', accelerator: 'Cmd+Shift+E', click: send('browser') }, { label: 'iOS Simulator', accelerator: 'Cmd+Shift+I', click: send('simulator') }, { type: 'separator' }, { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { role: 'togglefullscreen' }, { role: 'toggleDevTools' }] },
+    { label: 'Edit', submenu: [...['undo', 'redo'].map((role) => ({ role })), { type: 'separator' }, ...['cut', 'copy', 'paste', 'selectAll'].map((role) => ({ role })), { type: 'separator' }, { label: 'Find in Chat…', accelerator: 'Cmd+F', click: send('find') }, { label: 'Search All Chats…', accelerator: 'Cmd+Shift+F', click: send('search') }] },
+    { label: 'Chat', submenu: [{ label: 'Choose Model…', accelerator: 'Cmd+Shift+M', click: send('model') }, { label: 'Dictate', accelerator: 'Cmd+Shift+D', click: send('dictate') }, { label: 'Voice Mode', accelerator: 'Cmd+Shift+V', click: send('voice') }, { label: 'Stop Reply', accelerator: 'Cmd+.', click: send('stop') }, { type: 'separator' }, { label: 'Rename…', click: send('rename') }, { label: 'Delete Chat…', click: send('delete') }] },
+    { label: 'View', submenu: [{ label: 'Show or Hide Sidebar', accelerator: 'Cmd+B', click: send('sidebar') }, { label: 'Show Side Panel', accelerator: 'Cmd+Shift+B', click: send('panel') }, { label: 'Agents', accelerator: 'Cmd+Shift+G', click: send('agents') }, { label: 'Browser', accelerator: 'Cmd+Shift+E', click: send('browser') }, { label: 'iOS Simulator', accelerator: 'Cmd+Shift+I', click: send('simulator') }, { type: 'separator' }, { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { role: 'togglefullscreen' }, ...(app.isPackaged ? [] : [{ role: 'toggleDevTools' }])] },
     { role: 'windowMenu' },
+    { role: 'help', submenu: [{ label: 'Duo Help', click: () => shell.openExternal('https://github.com/silasclough/duo#readme') }, { label: 'Report a Problem…', click: () => shell.openExternal('https://github.com/silasclough/duo/issues') }] },
   ]));
   if (store.data.settings.opening && (!process.env.DUO_SHOT || process.env.DUO_SPLASH)) openSplash();
   createWindow();

@@ -3,7 +3,7 @@
 // asking, and which the user sees and can use in the side panel. It has its own sign-ins, separate from
 // Chrome or Safari. Clicks and typing go in as real input, and also work while the page is out of sight.
 const fs = require('fs'); const path = require('path'); const { pathToFileURL } = require('url');
-const { WebContentsView, session, shell, net } = require('electron');
+const { Menu, WebContentsView, clipboard, session, shell, net } = require('electron');
 
 const PART = 'persist:browser';
 const PAGE = 'duo-page'; // duo-page://<project>/<file>: a page from the chat's own project folder
@@ -24,6 +24,16 @@ function address(text) {
   if (/^(localhost|127\.|\[::1\]|\d+\.\d+\.\d+\.\d+)/i.test(t)) t = `http://${t}`; else if (!/^[a-z][a-z\d+.-]*:/i.test(t) || /^[\w.-]+:\d+(\/|$)/.test(t)) t = `https://${t}`;
   if (!web(t)) throw new Error('Only http and https pages can be opened here.');
   return new URL(t).href;
+}
+
+// What the user types above the page: an address opens, anything else is searched for.
+const search = (t) => `https://www.google.com/search?q=${encodeURIComponent(t)}`;
+function typed(text) {
+  const t = String(text || '').trim(); if (!t) return null;
+  if (/^(https?:\/\/|[./~]|file:)/i.test(t) || /^[^/:\s]+\.(x?html?|svg)$/i.test(t)) return { url: address(t) };
+  const host = !/\s/.test(t) && t.match(/^(\[::1\]|[^/?#:@]+)(:\d+)?([/?#].*)?$/);
+  if (host && (/^(localhost|\[::1\]|\d+\.\d+\.\d+\.\d+)$/i.test(host[1]) || host[2] || /^[^.]+(\.[^.]+)*\.[\p{L}][\p{L}\d-]+$/u.test(host[1]))) { try { return { url: address(t), guess: true }; } catch { /* not an address after all */ } }
+  return { url: search(t) };
 }
 
 // Runs inside the page. Lists what can be seen, with a number for everything that can be used.
@@ -74,6 +84,13 @@ function ready(n, text) {
   return 'type';
 }
 
+// Is there a login field on show? With pick, puts the cursor in it: where it already is, or in the first one.
+function login(pick) {
+  const all = [...document.querySelectorAll('input')].filter((e) => !e.disabled && !e.readOnly && (e.type === 'password' ? e.autocomplete !== 'new-password' : /\b(username|current-password)\b/.test(e.autocomplete || '')) && e.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && e.getBoundingClientRect().width > 20);
+  if (pick && all.length && !all.includes(document.activeElement)) (all.find((e) => !e.value) || all[0]).focus();
+  return all.length > 0;
+}
+
 class Browser {
   // window() gives the app's window or null; push tells it what changed; ask shows a yes/no question.
   // folder(chat) and project(id) say where project files are.
@@ -101,6 +118,8 @@ class Browser {
     w.setWindowOpenHandler(({ url }) => { const to = mine(url); const from = mine(w.getURL()); if (web(url) || (to && from && to.id === from.id)) setImmediate(() => { if (!w.isDestroyed()) w.loadURL(url).catch(() => {}); }); return { action: 'deny' }; }); // one page per chat, so new windows open in it
     for (const n of ['did-navigate', 'did-navigate-in-page', 'page-title-updated', 'did-start-loading', 'did-stop-loading']) w.on(n, () => this.tell(id));
     w.debugger.on('message', (_e, method, m) => { if (method === 'Page.javascriptDialogOpening') this.dialog(p, m); });
+    w.on('context-menu', (_e, c) => this.rightClick(id, p, c));
+    p.keys = setInterval(() => this.looksForLogin(id, p), 1000); // sign-in pages often change their fields without loading anew
     const extra = [...this.pages].filter(([k, x]) => k !== id && k !== this.shown && !x.acting).sort((a, b) => a[1].last - b[1].last);
     for (const [k] of extra.slice(0, Math.max(0, this.pages.size - KEEP))) this.close(k);
     return p;
@@ -108,7 +127,7 @@ class Browser {
   close(id) {
     const p = this.pages.get(id); if (!p) return;
     if (this.shown === id) this.place(id, null);
-    if (p.eye) p.eye.close(); clearTimeout(p.fresh); this.pages.delete(id); if (!p.w.isDestroyed()) p.w.close();
+    if (p.eye) p.eye.close(); clearTimeout(p.fresh); clearInterval(p.keys); this.pages.delete(id); if (!p.w.isDestroyed()) p.w.close();
   }
   closeAll() { for (const id of [...this.pages.keys()]) this.close(id); }
   async clear() { this.closeAll(); const s = session.fromPartition(PART); await s.clearStorageData(); await s.clearCache(); }
@@ -141,7 +160,7 @@ class Browser {
 
   state(id) {
     const p = this.pages.get(id); if (!p || p.w.isDestroyed()) return { url: '', title: '', loading: false, back: false, forward: false };
-    const h = p.w.navigationHistory; const own = mine(p.w.getURL()); return { url: own ? own.file : p.w.getURL(), title: p.w.getTitle(), loading: p.w.isLoading(), back: h.canGoBack(), forward: h.canGoForward() };
+    const h = p.w.navigationHistory; const own = mine(p.w.getURL()); return { url: own ? own.file : p.w.getURL(), title: p.w.getTitle(), loading: p.w.isLoading(), back: h.canGoBack(), forward: h.canGoForward(), login: !!p.login };
   }
   tell(id, more) { this.push({ type: 'browser', threadId: id, state: this.state(id), ...more }); }
 
@@ -155,10 +174,35 @@ class Browser {
     p.view.setBounds(b);
   }
 
+  async looksForLogin(id, p) {
+    if (p.w.isDestroyed()) { clearInterval(p.keys); return; } if (this.shown !== id || p.w.isLoadingMainFrame()) return;
+    const has = !!await this.run(p, login, false).catch(() => false); if (has !== !!p.login) { p.login = has; this.tell(id); }
+  }
+  // Opens the Mac's own Passwords panel at the login field. The user picks a login there and macOS puts it in the page: Duo never sees it.
+  // This is the action behind Edit > AutoFill > Passwords in Mac apps. Apple shows every login, because it only tells Safari's kind of apps which ones fit the site.
+  async passwords(id, p) {
+    if (p.acting) throw new Error('The assistant is using this page right now. Try again in a moment.');
+    if (this.shown !== id || !await this.run(p, login, true)) throw new Error('There is no login field on this page.');
+    p.w.focus(); await wait(120); this.fill();
+  }
+  // The menu people expect on a right-click. macOS adds its own AutoFill and Services items to it for text fields.
+  rightClick(id, p, c) {
+    const h = p.w.navigationHistory; const can = c.editFlags; const line = { type: 'separator' }; const items = [];
+    if (web(c.linkURL)) items.push({ label: 'Open Link', click: () => p.w.loadURL(c.linkURL).catch(() => {}) }, { label: 'Open Link in Your Browser', click: () => shell.openExternal(c.linkURL) }, { label: 'Copy Link', click: () => clipboard.writeText(c.linkURL) }, line);
+    if (c.isEditable) { if (p.login) items.push({ label: 'Fill from Passwords…', click: () => this.passwords(id, p).catch((e) => this.push({ type: 'browser-note', text: e.message })) }, line); items.push({ label: 'Cut', enabled: can.canCut, click: () => p.w.cut() }, { label: 'Copy', enabled: can.canCopy, click: () => p.w.copy() }, { label: 'Paste', enabled: can.canPaste, click: () => p.w.paste() }, { label: 'Select All', click: () => p.w.selectAll() }); }
+    else if (c.selectionText.trim()) items.push({ label: 'Copy', click: () => p.w.copy() });
+    if (!c.isEditable && !c.linkURL) items.push(...(items.length ? [line] : []), { label: 'Back', enabled: h.canGoBack(), click: () => h.goBack() }, { label: 'Forward', enabled: h.canGoForward(), click: () => h.goForward() }, { label: 'Reload', click: () => p.w.reload() });
+    if (items.at(-1) === line) items.pop();
+    this.show(Menu.buildFromTemplate(items), c.frame);
+  }
+  show(menu, frame) { if (!process.env.DUO_SHOT) menu.popup({ window: this.window() || undefined, frame: frame || undefined }); }
+  fill() { if (!process.env.DUO_SHOT) Menu.sendActionToFirstResponder('_handleInsertFromPasswordsCommand:'); }
+
   // What the user does with the buttons above the page.
   async user(id, what, x) {
-    if (what === 'go') { const url = this.file(id, x) || address(x); const { w } = this.page(id); this.tell(id); w.loadURL(url).catch((e) => { if (e.code !== 'ERR_ABORTED') this.push({ type: 'browser-note', text: `That page did not open (${e.code || e.message}).` }); }); return; }
+    if (what === 'go') { const own = this.file(id, x); const to = own ? { url: own } : typed(x); if (!to) return; const { w } = this.page(id); this.tell(id); w.loadURL(to.url).catch((e) => { if (to.guess && e.code === 'ERR_NAME_NOT_RESOLVED' && !w.isDestroyed()) { w.loadURL(search(String(x).trim())).catch(() => {}); return; } /* node.js looks like an address too */ if (e.code !== 'ERR_ABORTED') this.push({ type: 'browser-note', text: `That page did not open (${e.code || e.message}).` }); }); return; }
     const p = this.pages.get(id); if (!p) return; const h = p.w.navigationHistory;
+    if (what === 'passwords') { await this.passwords(id, p); return; }
     if (what === 'back' && h.canGoBack()) h.goBack(); else if (what === 'forward' && h.canGoForward()) h.goForward(); else if (what === 'reload') { if (p.w.isLoading()) p.w.stop(); else p.w.reload(); } else if (what === 'outside' && mine(p.w.getURL())) { const m = mine(p.w.getURL()); await shell.openPath(path.join(this.project(m.id), m.file)); } else if (what === 'outside' && web(p.w.getURL())) await shell.openExternal(p.w.getURL()); else if (what === 'close') { this.close(id); this.tell(id); }
   }
 
@@ -234,4 +278,4 @@ class Browser {
     } finally { p.acting -= 1; p.accept = false; free(); }
   }
 }
-module.exports = { Browser, address, PAGE };
+module.exports = { Browser, address, typed, PAGE };

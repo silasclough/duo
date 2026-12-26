@@ -264,7 +264,7 @@ class Remote extends EventEmitter {
     const now = this.now();
     return {
       projects: d.projects.map((p) => ({ id: p.id, name: p.name })),
-      chats: d.threads.map((t) => {
+      chats: d.threads.filter((t) => !t.fresh).map((t) => {
         const a = this.store.account(t.lastAccountId) || (t.model ? d.accounts.find((x) => (x.provider === 'local' ? `local:${x.id}` : x.provider) === t.model.provider) : main);
         return { id: t.id, project: t.projectId, title: String(t.title).slice(0, 120), updatedAt: t.updatedAt, working: running.has(t.id), asks: waiting.get(t.id) || 0, mode: t.mode, account: a ? label(a.name) : null, model: t.lastModel || null, tint: tint(a) };
       }),

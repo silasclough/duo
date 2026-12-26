@@ -21,6 +21,22 @@ test('chats', { concurrency: 6 }, async (t) => {
       assert.equal(e.filter((x) => x.type === 'user').length, 1);
       await say('next'); assert.equal(list[0].prompts().length, 1); assert.equal(thread.lastAccountId, list[1].id);
     }),
+    it('a chosen model stays with its company while another account there has room, unless the list is to be followed exactly', [['claude', A], ['codex', G], ['claude', B]], {}, async ({ say, list, store, thread, engine }) => {
+      thread.model = { provider: 'claude', id: 'opus' }; store.data.blocks[list[0].id] = { until: Date.now() + 1e6 };
+      const n = engine.next(thread); assert.equal(n.id, list[2].id); assert.deepEqual(n.out.map((x) => x.id), [list[0].id]);
+      store.data.settings.switchOrder = 'strict'; assert.equal(engine.next(thread).id, list[1].id); store.data.settings.switchOrder = 'order'; // as saved by older versions
+      const e = await say('hi'); const s = last(e, 'switch'); assert.equal(s.why, 'limit'); assert.equal(s.fromId, list[0].id); assert.equal(s.toId, list[2].id); assert.ok(last(e, 'assistant').by);
+      for (const a of list) store.data.blocks[a.id] = { until: Date.now() + 1e6 }; assert.equal(engine.next(thread).id, null); assert.equal(engine.next(thread).out.length, 3);
+    }),
+    it('changing an earlier message starts again from there', [['claude', A]], {}, async ({ say, list, store, thread, engine }) => {
+      await say('one'); await say('two'); const e = store.getEntries(thread.id); const leg = thread.legs.claude.id; engine.rewind(thread.id, e.filter((x) => x.type === 'user')[1].id);
+      assert.deepEqual(e.filter((x) => x.type === 'user').map((x) => x.text), ['one']); assert.equal(thread.said, 1); assert.ok(store.data.skip.chats.includes(leg)); assert.throws(() => engine.rewind(thread.id, 'gone'));
+      await say('deux'); const p = list[0].prompts().pop().prompt; assert.match(p, /USER: one/); assert.match(p, /deux/); assert.doesNotMatch(p, /two/);
+    }),
+    it('search finds names and what was said, not steps', [['claude', A]], {}, async ({ say, store, thread }) => {
+      const { search } = require('../src/core/search'); thread.fresh = true; assert.equal((await search(store, 'New')).length, 0); await say('Where is the "Blue  Door"?'); assert.ok(!thread.fresh); store.flush(); store.entries.clear();
+      const [r] = await search(store, '"blue door"'); assert.equal(r.id, thread.id); assert.equal(r.hit, '"Blue Door"'); assert.ok(!store.entries.size); assert.equal((await search(store, 'nowhere at all')).length, 0); assert.equal((await search(store, 'blue', () => true)).length, 0);
+    }),
     it('Claude to ChatGPT carries the record and the work so far', [['claude', { ...A, limit: 1, partial: 1 }], ['codex', G]], {}, async ({ say, list }) => {
       const e = await say('build it'); assert.match(last(e, 'assistant').text, /codex says hi/);
       const p = list[1].prompts()[0].prompt; assert.match(p, /USER: build it/); assert.match(p, /a\.txt/); assert.match(p, /ran out of usage partway/);

@@ -43,11 +43,11 @@ Local models load one at a time (`makeRoom` in `src/core/engine.js`): Duo waits 
 
 Local models search the web through `src/core/web-server.js`, which asks Exa's public search service (no account; it has a rate limit). Pages can be read without asking only if they came up in a search. Themes and fonts are in `src/ui/look.js` and at the end of `style.css`; sounds are in `src/ui/sounds.js` and `src/ui/sounds/`. The opening animation is `src/ui/splash.js`; `npx electron test/splash.js <folder>` checks it and saves a sheet of its frames.
 
-Browser (`src/browser.js`, `src/core/browser-server.js`, `src/ui/browser.js`): each chat has one page, which its assistant can open, read, click and type in without permission questions, and which the user sees in the Browser panel. Agents do not get it. Pages keep working while out of sight. It has its own sign-ins (`persist:browser`), opens only http and https, blocks downloads and page permissions, and leaves passwords (except on localhost) and file choosers to the user. In plan mode pages can only be opened and read.
+Browser (`src/browser.js`, `src/core/browser-server.js`, `src/ui/browser.js`): each chat has one page, which its assistant can open, read, click and type in without permission questions, and which the user sees in the Browser panel. Agents do not get it. Pages keep working while out of sight. Words typed in its bar are searched for on Google, addresses open. It has its own sign-ins (`persist:browser`), opens only http and https, blocks downloads and page permissions, and leaves passwords (except on localhost) and file choosers to the user. On a page with a login field, the Passwords button, or a right-click in the field, opens the Mac's own Passwords panel there; Duo never sees what it fills in. In plan mode pages can only be opened and read.
 
-Agents on other models: any Claude or ChatGPT chat can hand work to a model by name (`delegate_tasks` in `src/core/helper-server.js`). Saved chats still call them `helpers`. Chats on a local model only do this after the user picks a model under Agents.
+Agents on other models: any Claude or ChatGPT chat can hand work to a model by name (`delegate_tasks` in `src/core/helper-server.js`). Saved chats still call them `helpers`. Chats on a local model only do this after the user picks a model for agents under More.
 
-Fast mode (per chat, `thread.fast`): the chat's own model splits a job, and Haiku or Luna do the parts, on the account with the most usage left (`quick` in `engine.js`). Six run at once, two when that account is past 80%.
+Quick agents (per chat, `thread.fast`, under More): the chat's own model splits a job, and Haiku or Luna do the parts, on the account with the most usage left (`quick` in `engine.js`). Six run at once, two when that account is past 80%.
 
 Phone remote (`src/core/remote.js`, `ios/`): off by default, only on this Mac's Tailscale address, paired by a one-time QR code. `node --test test/remote.test.js` and `npx electron test/remote-window.js shots` check it.
 
@@ -55,7 +55,11 @@ iOS simulator (`src/core/simulator.js`, `src/core/simulator-server.js`, `src/ui/
 
 Import from Claude Code (`src/core/claude-history.js`, `src/ui/import.js`): lists the chats saved in `~/.claude/projects` and turns the picked ones into Duo chats. Those files are only read. The first new message resumes a copy (`--fork-session`), so the original never changes; a chat Claude Code cannot resume from its folder gets a written catch-up instead. `npx electron test/import.js shots` checks it, and the microphone menu.
 
-The sidebar has two tabs (`src/ui/chats.js`): Chat, without a project folder or coding controls, latest first; and Code, the projects. It follows the open chat. New chats go to the first account in the list that has usage left (`router.js`).
+The sidebar has two tabs (`src/ui/chats.js`): Chat, without a project folder or coding controls, latest first; and Projects. It follows the open chat, and a tab brings back the chat that was open there last. A new chat (`thread.fresh`) is not listed until something is sent. New chats go to the first account in the list that has usage left (`router.js`); a chosen model stays with its company while another account there has room, unless `settings.switchOrder` is `strict`. The model button shows who answers next (`next` in `engine.js`), which is not always what was chosen.
+
+Under a message: who wrote it, Copy, Edit and Try again. The last two go back to that message (`rewind` in `engine.js`) and start new conversations from Duo's own record. The search box looks through every chat (`src/core/search.js`), ⌘F through the open one (`src/ui/find.js`). `npx electron test/basics.js shots` checks all of this.
+
+Every number about usage says what is left, like the bright part of the moons.
 
 Chats in a project: pinned first, then the ones used most lately. `heat` in `store.js` counts the user's messages, each worth half as much after two weeks. Only the top three show, plus any that are open, working, asking or used in Duo today; the rest are behind “Show more”. Clicking a project's name folds it. `npx electron test/chats.js shots` checks it.
 

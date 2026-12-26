@@ -19,7 +19,7 @@ const Remote = (() => {
     if (!R) { box.replaceChildren(); return; }
     if (!R.pairing) clearInterval(tick);
     box.replaceChildren(h('h2', {}, 'Phone remote'),
-      h('div.set', {}, h('span', {}, 'Control Duo from your iPhone', h('div.small.dim', {}, 'Read chats, send messages and answer questions while you are away. Only phones you pair can connect, and only over your own Tailscale network. This Mac has to be awake with Duo open.')),
+      h('div.set', {}, h('span', {}, 'Control Duo from your iPhone', h('div.small.dim', {}, 'Read chats, send messages and answer questions while you are away. Only phones you pair can connect, and only through Tailscale, a free app that links your own devices privately. This Mac has to be awake with Duo open.')),
         h('button', { class: R.on ? 'line' : 'primary', onclick: () => ask(R.on ? 'off' : 'on') }, R.on ? 'Turn off' : 'Turn on')),
       ...(!R.on ? [] : [
         R.problem ? h('div.trouble', { role: 'alert' }, R.problem) : null,
