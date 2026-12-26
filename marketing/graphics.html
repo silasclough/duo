@@ -1,0 +1,50 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Duo graphics</title><style>
+:root{--coral:#d5673d;--green:#25967a;--rose:#d2607a;--cream:#f4ead2;--ink:#171614;--olive:#5b5a33}
+*{box-sizing:border-box;margin:0}body{font-family:"Avenir Next",sans-serif;font-weight:700;-webkit-font-smoothing:antialiased;color:var(--cream)}
+.ad{position:absolute;left:0;top:0;overflow:hidden;display:none}.ad.on{display:block}.ad>*{position:absolute}
+h1,h2{font-weight:700;letter-spacing:-.03em;line-height:1.02}p{font-weight:500;line-height:1.35}
+.win{border-radius:14px;overflow:hidden;box-shadow:0 0 0 1px #0002,0 30px 70px #0006;transform-origin:0 0}.win img{display:block;width:1080px;height:720px}
+.win i{position:absolute;top:19px;width:12px;height:12px;border-radius:50%}.win i:nth-of-type(1){left:19px;background:#ff5f57}.win i:nth-of-type(2){left:39px;background:#febc2e}.win i:nth-of-type(3){left:59px;background:#28c840}
+.brand{display:flex;align-items:center;gap:.45em;font-size:30px}.brand svg{height:1.25em}
+</style></head><body>
+<svg width="0" height="0" style="position:absolute"><symbol id="mark" viewBox="0 0 584 380"><path fill="var(--l)" d="M292 29.7A190 190 0 1 0 292 350.3A190 190 0 0 1 292 29.7Z"/><path fill="var(--r)" d="M292 29.7A190 190 0 1 1 292 350.3A190 190 0 0 0 292 29.7Z"/><path fill="var(--m)" d="M292 29.7A190 190 0 0 1 292 350.3A190 190 0 0 1 292 29.7Z"/></symbol></svg>
+
+<section class="ad" id="hero" data-size="1600x900" style="width:1600px;height:900px;background:linear-gradient(var(--coral) 430px,var(--green) 430px)">
+  <h1 style="left:80px;top:338px;font-size:74px">Claude ran out.</h1><h1 style="left:80px;top:450px;font-size:74px">The chat didn’t.</h1>
+  <p style="left:82px;top:556px;width:540px;font-size:27px">Duo moves your work to the next plan<br>and carries on where the last one stopped.</p>
+  <div class="brand" style="left:80px;top:70px;--l:var(--cream);--r:var(--cream);--m:var(--ink)"><svg viewBox="0 0 584 380"><use href="#mark"/></svg>Duo for Mac</div>
+  <div class="win" style="left:690px;top:228px;transform:scale(.8)"><img src="img/switch-light.png" alt=""><i></i><i></i><i></i></div>
+</section>
+
+<section class="ad" id="social" data-size="1280x640" style="width:1280px;height:640px;background:var(--ink)">
+  <svg viewBox="0 0 584 380" style="left:590px;top:110px;width:645px;--l:var(--coral);--r:var(--green);--m:var(--cream)"><use href="#mark"/></svg>
+  <h1 style="left:72px;top:170px;font-size:150px">Duo</h1><p style="left:78px;top:350px;width:500px;font-size:34px">All your Claude and ChatGPT plans, and the models on your Mac, in one app.</p>
+</section>
+
+<section class="ad" id="usage" data-size="1080x1080" style="width:1080px;height:1080px;background:var(--ink)">
+  <h1 style="left:76px;top:78px;font-size:104px">Know what’s<br>left.</h1>
+  <div id="moons" style="left:0;top:410px;width:1080px;height:360px"></div>
+  <p style="left:80px;top:838px;width:800px;font-size:34px">One moon for every plan. When it goes dark,<br>Duo carries on with the next.</p>
+  <div class="brand" style="right:80px;bottom:76px;--l:var(--coral);--r:var(--green);--m:var(--cream)"><svg viewBox="0 0 584 380"><use href="#mark"/></svg>Duo</div>
+</section>
+
+<section class="ad" id="local" data-size="1080x1080" style="width:1080px;height:1080px;background:#ebead9;color:#2b2a1a">
+  <svg viewBox="0 0 200 380" style="left:640px;top:-250px;height:1500px;fill:var(--olive)"><path d="M100 29.7A190 190 0 0 1 100 350.3A190 190 0 0 1 100 29.7Z"/></svg>
+  <div class="brand" style="right:76px;top:96px;color:#ebead9;--l:#ebead9;--r:#ebead9;--m:var(--olive)"><svg viewBox="0 0 584 380"><use href="#mark"/></svg>Duo</div>
+  <h1 style="left:76px;top:78px;font-size:104px">Your Mac can<br>answer too.</h1>
+  <p style="left:80px;top:320px;width:500px;font-size:34px">Pick a model from LM Studio<br>or Ollama and see how fast<br>it writes.</p>
+  <div class="win" style="left:70px;top:530px;transform:scale(.87)"><img src="img/local-light.png" alt=""><i></i><i></i><i></i></div>
+</section>
+
+<section class="ad" id="story" data-size="1080x1920" style="width:1080px;height:1920px;background:var(--ink)">
+  <div style="left:0;top:0;width:1080px;height:1920px" id="stack"></div>
+  <h2 style="left:0;width:1080px;top:400px;text-align:center;font-size:120px">Claude</h2><h2 style="left:0;width:1080px;top:838px;text-align:center;font-size:84px;color:var(--ink)">Your Mac</h2><h2 style="left:0;width:1080px;top:1240px;text-align:center;font-size:120px">ChatGPT</h2>
+  <div class="brand" style="left:0;width:1080px;justify-content:center;top:1684px;font-size:64px;--l:var(--coral);--r:var(--green);--m:var(--cream)">One app for all three.</div>
+  <p style="left:0;width:1080px;top:1784px;text-align:center;font-size:38px">Duo for Mac</p>
+</section>
+<script>
+const lit=(u,r)=>{if(!u)return `M0 ${r}a${r} ${r} 0 1 0 ${2*r} 0a${r} ${r} 0 1 0 ${-2*r} 0Z`;let a=0,b=2;for(let i=0;i<30;i++){const m=(a+b)/2;if((2*Math.acos(m/2)-(m/2)*Math.sqrt(4-m*m))/Math.PI>u)a=m;else b=m;}const x=r+a*r/2,y=Math.sqrt(r*r-(a*r)**2/4);return `M${x} ${r-y}A${r} ${r} 0 1 0 ${x} ${r+y}A${r} ${r} 0 0 1 ${x} ${r-y}Z`;}; // the app's own usage meter
+const R=118,c=['#d5673d','#d2607a','#25967a','#f4ead2'],u=[.93,.55,.2,0];
+moons.innerHTML='<svg width="1080" height="360">'+u.map((v,i)=>`<g transform="translate(${68+i*236} 60)" ><circle cx="${R}" cy="${R}" r="${R-1.5}" fill="${c[i]}" fill-opacity=".14" stroke="${c[i]}" stroke-width="3"/><path d="${lit(v,R)}" fill="${c[i]}"/></g>`).join('')+'</svg>';
+stack.innerHTML='<svg width="1080" height="1920"><defs><clipPath id="k"><circle cx="540" cy="600" r="460"/></clipPath></defs><circle cx="540" cy="600" r="460" fill="#d5673d"/><circle cx="540" cy="1170" r="460" fill="#25967a"/><circle cx="540" cy="1170" r="460" fill="#f4ead2" clip-path="url(#k)"/></svg>';
+</script></body></html>

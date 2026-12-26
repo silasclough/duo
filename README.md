@@ -1,5 +1,17 @@
 # Duo
+
+![A chat in Duo: Claude Max ran out partway, and ChatGPT Plus carried on](marketing/hero.png)
+
 One Mac app for all your Claude and ChatGPT plans, plus local models from LM Studio and Ollama. It runs the official Claude Code and Codex tools, each account in its own sign-in folder.
+
+- **Keeps going.** When a plan runs out, the next account in your list takes over with the whole conversation.
+- **Shows what is left** on every account, and on all of them together.
+- **Runs local models** too, and shows how many tokens per second they write.
+- **Chat and code**, with agents, a built-in browser, an iOS simulator, dictation, voice and a phone remote.
+
+Needs macOS 26 for dictation and voice, plus Claude Code or Codex for the plans you use. Duo is an independent project, not made or endorsed by Anthropic or OpenAI.
+
+## For development
 
 - `npm start` runs it from source, `scripts/build-app.sh <folder>` builds and signs `Duo.app`.
 - `npm test` tests the engine with stand-ins. `npx electron test/window.js shots` clicks through the window. `npx electron test/browser.js shots` drives the built-in browser on a small test site. `npx electron test/pictures.js shots` checks inline pictures, videos and folded steps. `npx electron test/features.js shots` checks chats without a folder, waiting messages, agents, settings and themes. `node test/real-tools.js` and `node test/built-app.js <Duo.app>` check the real tools without using a plan.
@@ -46,3 +58,5 @@ Preview: the browser also opens pages from the chat's project folder (`duo-page:
 Projects are ordered by `settings.projectOrder`: `recent` or `added`.
 
 The microphone for dictation is `settings.mic` (right-click the button, or Settings). Voice mode uses the Mac's own choice.
+
+Graphics are in `marketing/`: `npx electron marketing/screens.js <folder>` takes the app pictures with made-up accounts, and `npx electron marketing/render.js` turns `graphics.html` into the finished images.
