@@ -348,6 +348,7 @@ let typing;
 duo.on(async (m) => {
   // Not when the user stopped it, when a queued message follows at once, or when the reply was read aloud.
   if (m.type === 'finished' && !m.stopped && !m.more && !Talk.active()) Sounds.play(m.failed ? 'error' : 'done');
+  if (m.type === 'full') { document.documentElement.classList.toggle('full', m.on); return; }
   if (m.type.startsWith('browser')) { Web.event(m); return; }
   if (m.type.startsWith('simulator')) { Sim.event(m); return; }
   if (m.type === 'synced') { if (m.threadId === cur && S && thread()) catchUp(await call('entries', cur) || [], m.threadId); return; }

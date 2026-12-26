@@ -247,6 +247,7 @@ function createWindow() {
   win.webContents.session.setPermissionRequestHandler((_w, _p, cb) => cb(false));
   win.on('close', () => { browser.place(null, null); simulator.watch(null); }); // its pages outlive the window
   win.once('ready-to-show', () => { if (splash) splash.ready(); else if (!process.env.DUO_SHOT) win.show(); });
+  for (const [name, on] of [['enter-full-screen', true], ['leave-full-screen', false]]) win.on(name, () => push({ type: 'full', on }));
   win.on('focus', () => { if (Date.now() - (createWindow.checked || 0) > 60000) { createWindow.checked = Date.now(); accounts.checkAll(); } });
   win.loadFile(path.join(__dirname, 'ui/index.html'));
 }

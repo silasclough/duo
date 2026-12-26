@@ -156,6 +156,8 @@ select{max-width:300px;min-width:0;text-overflow:ellipsis}.set{display:flex;just
 input[type=color]{width:52px;height:32px;padding:0;border:0;background:none}
 /* the sidebar can go away */
 #sidebtn{position:fixed;left:86px;top:12px;z-index:6;padding:6px 8px;display:grid;color:var(--dim);-webkit-app-region:no-drag}#sidebtn:hover{color:var(--text)}
+/* full screen has no window buttons to stay clear of */
+.full #sidebtn{left:16px}.full #app.slim #main>header{padding-left:66px}.full #view>header{padding-left:22px}
 #app.slim{grid-template-columns:minmax(0,1fr) auto}#app.slim #side{display:none}#app.slim #main>header{padding-left:136px}#view:not([hidden])~#sidebtn{display:none}
 #side nav button{display:flex;align-items:center}#side nav button.on{background:var(--press);font-weight:700}
 /* messages waiting for the reply to end */

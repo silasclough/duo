@@ -189,7 +189,7 @@ test('sign-in', { concurrency: 3 }, async (t) => {
     t.test('Claude by code, with the link held for the user', async () => {
       const x = await make([['claude', {}]]); try {
         assert.equal(x.list[0].signedIn, false); await x.accounts.startLogin(x.list[0].id);
-        await new Promise((ok) => x.accounts.on('login', (l) => l && l.url && ok())); assert.match(x.accounts.login.url, /localhost/); assert.match(x.accounts.login.manualUrl, /manual=1/);
+        await new Promise((ok) => x.accounts.on('login', (l) => l && l.url && l.manualUrl && ok())); assert.match(x.accounts.login.url, /localhost/); assert.match(x.accounts.login.manualUrl, /manual=1/);
         const done = new Promise((ok) => x.accounts.on('login', (l) => !l && ok())); x.accounts.loginCode('good'); await done;
         assert.equal(x.list[0].email, 'new@example.test'); assert.equal(x.list[0].signedIn, true);
       } finally { x.close(); }
