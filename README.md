@@ -26,3 +26,9 @@ Agents on other models: any Claude or ChatGPT chat can hand work to a model by n
 Fast mode (per chat, `thread.fast`): the chat's own model splits a job, and Haiku or Luna do the parts, on the account with the most usage left (`quick` in `engine.js`). Six run at once, two when that account is past 80%.
 
 Phone remote (`src/core/remote.js`, `ios/`): off by default, only on this Mac's Tailscale address, paired by a one-time QR code. `node --test test/remote.test.js` and `npx electron test/remote-window.js shots` check it.
+
+iOS simulator (`src/core/simulator.js`, `src/core/simulator-server.js`, `src/ui/simulator.js`, `native/simulator.m`): shows a simulator's live screen in the side panel, where the user and the assistant can both tap and type. Only there when the Mac has Xcode. Apple has no public interface for the screen and touches, so the helper loads the frameworks Xcode's own simulator uses; a new Xcode may need changes in `native/simulator.m`. `npx electron test/simulator.js shots` checks it on a simulator of its own (about a minute). Agents and local models do not get it.
+
+Import from Claude Code (`src/core/claude-history.js`, `src/ui/import.js`): lists the chats saved in `~/.claude/projects` and turns the picked ones into Duo chats. Those files are only read. The first new message resumes a copy (`--fork-session`), so the original never changes; a chat Claude Code cannot resume from its folder gets a written catch-up instead. `npx electron test/import.js shots` checks it, and the microphone menu.
+
+The microphone for dictation is `settings.mic` (right-click the button, or Settings). Voice mode uses the Mac's own choice.

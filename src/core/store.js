@@ -15,6 +15,8 @@ const DEFAULT_SETTINGS = {
   sounds: true, // reply finished, dictation on and off
   webSearch: true, // for local models; Claude and ChatGPT have their own
   browser: true, // assistants may use Duo's own browser
+  simulator: true, // and iOS simulators, when Xcode is there
+  mic: null, // { id, name } of the microphone to dictate with; null = the Mac's own choice
   look: { theme: 'duo', mode: 'system', background: '#20242c', font: '', code: '', size: 'normal' },
 };
 
@@ -145,6 +147,12 @@ class Store {
     this.entries.set(t.id, []);
     this.save();
     return t;
+  }
+
+  // A chat from Claude Code. Continuing it resumes a copy of the original there.
+  importThread(projectId, { from, title, at, entries, id }) {
+    const t = this.addThread(projectId); Object.assign(t, { ...(id && { id }), title, updatedAt: at, createdAt: entries.length ? entries[0].ts : at, importedFrom: from, legs: { claude: { id: from, synced: entries.length, copy: true } } });
+    this.entries.set(t.id, entries); this.saveThread(t.id); this.save(); return t;
   }
 
   // Returns the file so the caller can move it to the Trash instead of erasing it.

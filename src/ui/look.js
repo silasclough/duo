@@ -5,7 +5,7 @@ const Look = (() => {
   const THEMES = [['duo', 'Duo', 'The page takes the color of whoever is answering'], ['paper', 'Warm paper', 'Soft, warm and quiet'], ['grey', 'Plain grey', 'Neutral, with little color'], ['terminal', 'Terminal', 'Fixed-width text on a near-black page'], ['night', 'Midnight', 'Deep blue'], ['contrast', 'High contrast', 'Pure black or white'], ['own', 'Your own color', 'Pick any background']];
   const SIZES = { small: 13.5, normal: 15, large: 17, huge: 19.5 };
   const BUILT = { system: '-apple-system, sans-serif', serif: 'ui-serif, "New York", Georgia, serif', round: 'ui-rounded, -apple-system, sans-serif' };
-  let fonts = null; let setup = null; let last = '';
+  let fonts = null; let mics = { default: '', list: [] }; let setup = null; let last = '';
   // A font name comes from a list, but it still goes into CSS, so nothing that could end the name gets through.
   const quote = (f) => `"${String(f).replace(/["\\;{}<>\n]/g, '')}"`;
   const light = (hex) => { const [r, g, b] = [1, 3, 5].map((i) => { const v = parseInt(hex.slice(i, i + 2), 16) / 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
@@ -19,7 +19,7 @@ const Look = (() => {
   const pick = (opts, v, save, label) => h('select', { 'aria-label': label, onchange: (e) => save(e.target.value) }, opts.map(([o, n]) => (Array.isArray(n) ? h('optgroup', { label: o }, n.map(([a, b]) => h('option', { value: a, selected: a === v }, b))) : h('option', { value: o, selected: o === v }, n))));
   const row = (n, d, c) => h(c && c.tagName !== 'BUTTON' ? 'label.set' : 'div.set', {}, h('span', {}, n, h('div.small.dim', {}, d)), c);
   const onOff = (k, label) => pick([['on', 'On'], ['off', 'Off']], S.settings[k] === false ? 'off' : 'on', (x) => call('setSettings', { [k]: x === 'on' }), label);
-  async function load() { const [f, s] = await Promise.all([fonts || call('fonts'), call('setup')]); fonts = f || []; setup = s; if ($('.page.settings')) { const a = document.activeElement; if (!a || !a.matches('.page select, .page input')) show('settings'); } }
+  async function load() { const [f, s, m] = await Promise.all([fonts || call('fonts'), call('setup'), call('microphones')]); fonts = f || []; setup = s; mics = m || mics; if ($('.page.settings')) { const a = document.activeElement; if (!a || !a.matches('.page select, .page input')) show('settings'); } }
   function page() {
     const l = S.settings.look; if (!fonts || !page.at || Date.now() - page.at > 5000) { page.at = Date.now(); load(); }
     const all = (fonts || []).map((f) => [f, f]); const has = (v, list) => (v && !BUILT[v] && !list.some(([f]) => f === v) ? [[v, v]] : []); const mono = all.filter(([f]) => /mono|code|courier|console|menlo|monaco|andale/i.test(f));
@@ -35,7 +35,9 @@ const Look = (() => {
         setup.memory.length ? row('Project notes Claude Code saved', `ChatGPT and local models get them too. Found for ${setup.memory.slice(0, 4).join(', ')}${setup.memory.length > 4 ? ` and ${setup.memory.length - 4} more` : ''}.`) : null] : h('p.dim', {}, 'Looking…'),
       row('Share them with every account', 'Off also stops new accounts from getting your skills and history.', onOff('shareSetup', 'Share instructions')),
       h('h2', {}, 'Browser'), row('Let assistants use Duo’s browser', 'They can open, click and type in web pages without asking you each time. It has its own sign-ins, separate from your usual browser. You type passwords yourself.', onOff('browser', 'Assistants use the browser')), row('Sign-ins and history', 'Closes its pages and signs it out everywhere.', h('button.line', { onclick: async () => { if (await call('clearBrowser')) toast('Browser cleared'); } }, 'Clear…')),
+      S.tools.simulator ? [h('h2', {}, 'iOS Simulator'), row('Let assistants use iOS simulators', 'They can start one, open your app and tap and type in it without asking you each time. Duo turns off the ones it started when you quit.', onOff('simulator', 'Assistants use simulators'))] : null,
       h('h2', {}, 'Local models'), row('Search the web', 'Sends the search words to Exa, a free search service. Claude and ChatGPT use their own search.', onOff('webSearch', 'Web search for local models')),
+      h('h2', {}, 'Dictation'), row('Microphone', 'You can also right-click the microphone button in a chat.', pick([['', `Same as this Mac${mics.default ? ` (${mics.default})` : ''}`], ...mics.list.map((x) => [x.id, x.name]), ...(S.settings.mic && !mics.list.some((x) => x.id === S.settings.mic.id) ? [[S.settings.mic.id, `${S.settings.mic.name} (not connected)`]] : [])], S.settings.mic ? S.settings.mic.id : '', (id) => call('setSettings', { mic: mics.list.find((x) => x.id === id) || null }), 'Microphone')),
       h('h2', {}, 'Sounds'), row('Play sounds', 'When a reply is finished, and when dictation starts and stops.', onOff('sounds', 'Play sounds')), Remote.section()))];
   }
   return { apply, page };

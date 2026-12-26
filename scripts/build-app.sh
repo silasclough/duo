@@ -21,6 +21,7 @@ cp scripts/icon.icns "$C/Resources/icon.icns"; rm -f "$C/Resources/default_app.a
 R="$C/Resources/app"; mkdir -p "$R/node_modules/marked/lib" "$R/node_modules/dompurify/dist"
 cp -R src package.json "$R/"; cp node_modules/marked/lib/marked.umd.js "$R/node_modules/marked/lib/"; cp node_modules/marked/LICENSE* "$R/node_modules/marked/"; cp node_modules/dompurify/dist/purify.min.js "$R/node_modules/dompurify/dist/"; cp node_modules/dompurify/LICENSE "$R/node_modules/dompurify/"
 mkdir -p native/build; xcrun swiftc -O -parse-as-library -swift-version 5 -target arm64-apple-macos26.0 native/dictate.swift native/voice.swift -o native/build/dictate
+xcrun clang -O2 -fobjc-arc -arch arm64 -mmacosx-version-min=26.0 -framework AppKit -framework CoreImage -framework IOSurface -framework ImageIO native/simulator.m -o native/build/simulator; cp native/build/simulator "$C/MacOS/simulator"
 cp native/build/dictate "$C/MacOS/dictate"; cp native/parakeet.py native/speak.py "$R/src/core/"
 set_key "$I" NSMicrophoneUsageDescription mic
 $P -c "Set :NSMicrophoneUsageDescription Duo uses the microphone only while you dictate. Speech is turned into text on this Mac." "$I"
@@ -30,4 +31,4 @@ sign() { codesign --force --timestamp=none --options runtime --entitlements scri
 F="$C/Frameworks"; find "$F/Electron Framework.framework/Versions/A" -type f \( -name '*.dylib' -o -name chrome_crashpad_handler \) -print0 | while IFS= read -r -d '' f; do sign "$f"; done
 for f in "$F"/*.framework; do find "$f" -name ShipIt -type f -print0 | while IFS= read -r -d '' x; do sign "$x"; done; sign "$f"; done
 for f in "$F"/*.app; do sign "$f"; done
-sign "$C/MacOS/dictate"; sign "$APP"; codesign --verify --deep --strict "$APP"; echo "Built $APP"
+sign "$C/MacOS/dictate"; codesign --force --timestamp=none --options runtime --entitlements scripts/simulator.plist -s "$SIGN" "$C/MacOS/simulator"; sign "$APP"; codesign --verify --deep --strict "$APP"; echo "Built $APP"

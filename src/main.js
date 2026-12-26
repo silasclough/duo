@@ -14,13 +14,15 @@ const { Voice } = require('./core/voice');
 const { Media } = require('./core/media');
 const { Remote } = require('./core/remote');
 const { Browser } = require('./browser');
+const history = require('./core/claude-history');
+const { Simulator } = require('./core/simulator');
 
 if (process.env.DUO_DATA) app.setPath('userData', process.env.DUO_DATA);
 if (!app.requestSingleInstanceLock()) app.quit();
 
 protocol.registerSchemesAsPrivileged([{ scheme: 'duo-media', privileges: { standard: true, secure: true, stream: true } }]);
 const media = new Media();
-let remote; let dictation; let voice; let browser; let win; let store; let accounts; let engine; let poll;
+let remote; let dictation; let voice; let browser; let simulator; let win; let store; let accounts; let engine; let poll;
 const push = (m) => { if (win && !win.isDestroyed()) win.webContents.send('push', m); };
 
 const BROWSERS = [
@@ -37,7 +39,7 @@ function snapshot() {
     running: Object.fromEntries([...engine.running].map(([id, r]) => [id, { status: r.status, queue: r.queue.map((q) => ({ id: q.id, text: q.text, files: q.files })) }])),
     agents: [...engine.agents.values()].filter((a) => a.entry.status === 'running').length,
     asks: [...engine.asks].map(([id, a]) => ({ id, threadId: a.threadId, ask: a.ask })),
-    tools: { claude: !!findTool('claude'), codex: !!findTool('codex'), local: !!findTool('claude') },
+    tools: { claude: !!findTool('claude'), codex: !!findTool('codex'), local: !!findTool('claude'), simulator: !!(simulator && simulator.available) },
   };
 }
 let stateTimer;
@@ -48,6 +50,7 @@ const trash = async (p) => { if (p && fs.existsSync(p)) await shell.trashItem(p)
 const need = (x, what) => { if (!x) throw new Error(`That ${what} is no longer in Duo.`); return x; };
 const root = (projectId) => fs.realpathSync(need(store.project(projectId), 'project').path);
 
+let found = null; // the last list of Claude Code's chats
 const api = {
   state: () => snapshot(),
   entries: (id) => (store.thread(id) ? store.getEntries(id) : []),
@@ -57,6 +60,20 @@ const api = {
     const p = store.addProject(r.filePaths[0]); pushState(); return p;
   },
   dropProject(dir) { if (!fs.statSync(dir).isDirectory()) throw new Error('Drop a folder here.'); const p = store.addProject(dir); pushState(); return p; },
+  // Chats Claude Code has saved on this Mac, and bringing one of them (or just its project) into Duo.
+  claudeProjects() {
+    const known = new Map(); for (const t of store.data.threads) { if (t.importedFrom) known.set(t.importedFrom, t.id); for (const l of Object.values(t.legs || {})) if (!l.copy) known.set(l.id, t.id); }
+    found = history.list(known, store.data.projects.map((p) => p.path)); return found;
+  },
+  async importClaude(dir, chat) {
+    if (!found) api.claudeProjects(); const p = need(found.find((x) => x.dir === dir), 'project'); const had = store.data.threads.find((t) => t.importedFrom === chat); if (chat && had) return had.id; if (p.missing) throw new Error('That project’s folder is missing.');
+    const c = chat && need(p.chats.find((x) => x.id === chat), 'chat'); if (c && c.duo) return c.duo;
+    const into = c && p.scratch ? store.loose() : store.addProject(p.path); if (into.name !== p.name && !into.loose && /\(/.test(p.name)) { into.name = p.name; store.save(); }
+    if (!c) { pushState(); return null; }
+    const id = newId(); const entries = await history.read(dir, chat, p.path, engine.mediaDir(id));
+    if (!entries.length) throw new Error(`“${c.title}” has no messages to import.`);
+    store.importThread(into.id, { id, from: chat, title: c.title, at: c.at, entries }); pushState(); return id;
+  },
   async removeProject(id) {
     const p = need(store.project(id), 'project'); if (p.loose) return false;
     const threads = store.data.threads.filter((t) => t.projectId === id);
@@ -67,7 +84,7 @@ const api = {
   // No project: the chat gets Duo's own plain folder.
   newThread(projectId, base) { const t = store.addThread(projectId || store.loose().id, base); pushState(); return t.id; },
   setFolder(id, projectId) { const t = need(store.thread(id), 'chat'); if (store.getEntries(id).length) throw new Error('This chat has already started in its folder. Start a new chat to use another one.'); t.projectId = projectId ? need(store.project(projectId), 'project').id : store.loose().id; store.save(); pushState(); },
-  async dropThread(id) { engine.stop(id); engine.closeSession(id); browser.close(id); await trash(store.removeThread(id)); await trash(engine.mediaDir(id)); pushState(); },
+  async dropThread(id) { engine.stop(id); engine.closeSession(id); browser.close(id); simulator.forget(id); await trash(store.removeThread(id)); await trash(engine.mediaDir(id)); pushState(); },
   async deleteThread(id) {
     const t = need(store.thread(id), 'chat');
     if (!await confirm(`Delete “${t.title}”?`, 'The chat record moves to the Trash. Project files are not touched.', 'Delete')) return false;
@@ -90,6 +107,9 @@ const api = {
   browser(id, what, x) { need(store.thread(id), 'chat'); return browser.user(id, String(what), x); },
   browserState: (id) => browser.state(id),
   browserPlace: (id, box) => browser.place(id, box),
+  async simulator(id, m) { need(store.thread(id), 'chat'); if (m.do === 'open') await simulator.open(id, String(m.device || '')); else if (m.do === 'shutdown') await simulator.shutdown(id); else await simulator.user(id, m); },
+  simulatorState: async (id) => ({ state: simulator.state(id), devices: await simulator.devices() }),
+  simulatorWatch: (id, width) => simulator.watch(id, Number(width) || 600),
   async clearBrowser() { if (!await confirm('Clear Duo’s browser?', 'This closes its pages and signs it out of every website. Your own browser is not affected.', 'Clear')) return false; await browser.clear(); return true; },
   setNotes(projectId, notes) { need(store.project(projectId), 'project').notes = String(notes); store.save(); },
   files: (projectId) => files.list(root(projectId)),
@@ -115,8 +135,9 @@ const api = {
   async dictate(what) {
     if (what === 'stop') return dictation.stop();
     await api.microphone();
-    return dictation.start(store.data.projects.map((p) => p.name));
+    return dictation.start(store.data.projects.map((p) => p.name), store.data.settings.mic);
   },
+  microphones: () => dictation.inputs(),
   async voice(what, x) {
     if (what === 'start') { need(store.thread(x), 'chat'); await api.microphone(); return voice.start(x); }
     if (what === 'options') return { ...voice.prefs, speakers: voice.speakers() };
@@ -159,10 +180,11 @@ const api = {
   refresh: () => accounts.checkAll(),
   setSettings(s) {
     const d = store.data.settings;
-    for (const k of ['sounds', 'webSearch', 'shareSetup', 'browser']) if (k in s) d[k] = !!s[k];
+    for (const k of ['sounds', 'webSearch', 'shareSetup', 'browser', 'simulator']) if (k in s) d[k] = !!s[k];
     if (s.look) { for (const k of Object.keys(d.look)) if (typeof s.look[k] === 'string') d.look[k] = s.look[k].slice(0, 80); applyMode(); }
     for (const k of ['switchMode', 'switchOrder', 'threshold']) if (k in s) d[k] = s[k];
     if (['replies', 'folded', 'steps', 'full'].includes(s.detail)) d.detail = s.detail;
+    if ('mic' in s) d.mic = s.mic ? { id: String(s.mic.id).slice(0, 300), name: String(s.mic.name).slice(0, 200) } : null;
     if (s.fallbackModels) Object.assign(d.fallbackModels, s.fallbackModels);
     store.save(); pushState();
   },
@@ -198,7 +220,7 @@ function createWindow() {
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (e) => e.preventDefault());
   win.webContents.session.setPermissionRequestHandler((_w, _p, cb) => cb(false));
-  win.on('close', () => browser.place(null, null)); // its pages outlive the window
+  win.on('close', () => { browser.place(null, null); simulator.watch(null); }); // its pages outlive the window
   win.once('ready-to-show', () => { if (!process.env.DUO_SHOT) win.show(); });
   win.on('focus', () => { if (Date.now() - (createWindow.checked || 0) > 60000) { createWindow.checked = Date.now(); accounts.checkAll(); } });
   win.loadFile(path.join(__dirname, 'ui/index.html'));
@@ -212,6 +234,7 @@ app.whenReady().then(() => {
   engine = new Engine(store, accounts);
   browser = new Browser({ window: () => (win && !win.isDestroyed() ? win : null), push, ask: async (message, only) => (win && !win.isDestroyed() ? (await dialog.showMessageBox(win, { message, buttons: only ? ['OK'] : ['OK', 'Cancel'], cancelId: only ? 0 : 1 })).response === 0 : false) });
   engine.browser = browser;
+  simulator = new Simulator({ push, frame: (f) => push({ type: 'simulator-frame', ...f }) }); engine.simulator = simulator; simulator.find().then(pushState);
   dictation = new Dictation(store.root); dictation.on('event', (m) => push({ type: 'dictation', event: m }));
   voice = new Voice(store, engine, dictation); voice.on('event', (m) => push({ type: 'voice', event: m }));
   accounts.on('changed', pushState); accounts.on('login', pushState);
@@ -234,7 +257,7 @@ app.whenReady().then(() => {
     { label: 'File', submenu: [{ label: 'New Chat', accelerator: 'Cmd+N', click: send('new') }, { label: 'Open Project…', accelerator: 'Cmd+O', click: send('project') }, { type: 'separator' }, { label: 'Accounts', accelerator: 'Cmd+Shift+A', click: send('accounts') }, { role: 'close' }] },
     { role: 'editMenu' },
     { label: 'Chat', submenu: [{ label: 'Dictate', accelerator: 'Cmd+Shift+D', click: send('dictate') }, { label: 'Voice Mode', accelerator: 'Cmd+Shift+V', click: send('voice') }] },
-    { label: 'View', submenu: [{ label: 'Choose Model', accelerator: 'Cmd+Shift+M', click: send('model') }, { label: 'Show or Hide Sidebar', accelerator: 'Cmd+B', click: send('sidebar') }, { label: 'Show Side Panel', accelerator: 'Cmd+Shift+B', click: send('panel') }, { label: 'Agents', accelerator: 'Cmd+Shift+G', click: send('agents') }, { label: 'Browser', accelerator: 'Cmd+Shift+E', click: send('browser') }, { type: 'separator' }, { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { role: 'togglefullscreen' }, { role: 'toggleDevTools' }] },
+    { label: 'View', submenu: [{ label: 'Choose Model', accelerator: 'Cmd+Shift+M', click: send('model') }, { label: 'Show or Hide Sidebar', accelerator: 'Cmd+B', click: send('sidebar') }, { label: 'Show Side Panel', accelerator: 'Cmd+Shift+B', click: send('panel') }, { label: 'Agents', accelerator: 'Cmd+Shift+G', click: send('agents') }, { label: 'Browser', accelerator: 'Cmd+Shift+E', click: send('browser') }, { label: 'iOS Simulator', accelerator: 'Cmd+Shift+I', click: send('simulator') }, { type: 'separator' }, { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { role: 'togglefullscreen' }, { role: 'toggleDevTools' }] },
     { role: 'windowMenu' },
   ]));
   createWindow();
@@ -250,5 +273,5 @@ app.on('before-quit', (e) => {
     const r = dialog.showMessageBoxSync(win, { type: 'warning', message: `${engine.running.size ? 'A chat' : 'An agent'} is still working. Quit anyway?`, detail: 'It will stop where it is. You can carry on from there later.', buttons: ['Quit', 'Cancel'], defaultId: 1, cancelId: 1 });
     if (r === 1) { e.preventDefault(); return; }
   }
-  quitting = true; clearInterval(poll); remote.close(); voice.close(); dictation.close(); engine.close(); accounts.close(); store.flush();
+  quitting = true; clearInterval(poll); remote.close(); voice.close(); dictation.close(); simulator.close(); engine.close(); accounts.close(); store.flush();
 });

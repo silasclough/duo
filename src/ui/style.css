@@ -46,7 +46,10 @@ button,input,textarea,select{font:inherit;color:inherit}button{background:none;b
 .thread:not(.on) .dot.busy{--under:var(--shell)}
 /* fuel: the shadow covers exactly the share that is used */
 .disc{display:block;flex:none;overflow:visible}.disc .spent{fill:color-mix(in oklab,var(--who),transparent 84%);stroke:color-mix(in oklab,var(--who),transparent 45%);stroke-width:1}.disc .left{fill:var(--who)}.disc.out .spent{fill:color-mix(in oklab,var(--who),transparent 92%);stroke:var(--who);stroke-width:1.75}.disc.unknown .spent{fill:none;stroke-dasharray:3 3}
-.totals{margin:8px 12px 0 0;padding:12px 0 0 12px;text-align:left;display:block;border-radius:0;width:auto;border-top:1.5px solid var(--rule)}.totals:hover:not(:disabled){background:none}.totals:hover b{text-decoration:underline;text-underline-offset:3px}
+.totals{margin:8px 12px 0 0;padding:12px 0 0 12px;border-top:1.5px solid var(--rule);cursor:default}.totals>button.row{width:100%;padding:0;text-align:left;border-radius:0}.totals>button.row:hover:not(:disabled){background:none}.totals>button.row:hover b{text-decoration:underline;text-underline-offset:3px}
+.line-up button{display:grid;justify-items:center;gap:3px;font-size:11.5px;line-height:1;color:var(--dim);padding:4px 3px;margin:-4px -3px;border-radius:10px;min-width:0}
+/* every set of meters shares one grid cell; only the current one shows */
+.sets{display:grid}.set-of{grid-area:1/1;min-width:0;visibility:hidden}.set-of.on{visibility:visible}.whose{display:block;font-size:12.5px}.set-of :is(.whose,.n:not(.bad)){color:color-mix(in oklab,var(--who),var(--text) 28%)}.set-of.plain .whose{color:var(--text)}.set-of p{margin:7px 0}.set-of.plain .n:not(.bad){color:var(--text)}.scoped{margin:5px 0;color:var(--dim)}.scoped b.bad{color:var(--bad)}
 .dot.local.tall{width:18px;height:26px}.line-up small{font-size:11.5px}.empty .line-up{margin:0 0 6px;zoom:1.6}.line-up{display:flex;flex-wrap:wrap;margin:10px 0 12px;gap:5px}.line-up span{display:grid;justify-items:center;gap:3px;font-size:11.5px;line-height:1;color:var(--dim)}.line-up .now{color:var(--text);font-weight:700}
 .line-up .off .disc,.line-up .off .dot{opacity:.45}
 .meter{display:grid;grid-template-columns:auto 1fr auto;align-items:center;column-gap:9px;font-size:12.5px;margin:7px 0}.meter .n{font-weight:700;font-variant-numeric:tabular-nums}.meter .reset{color:var(--dim);grid-column:2/4;font-size:12px;line-height:1.25}
@@ -86,8 +89,8 @@ input[type=checkbox],input[type=radio]{accent-color:var(--text)}
 /* accounts: bands in the order they take over */
 .page{overflow:auto;padding:14px 28px 60px}.page .col{max-width:860px;margin:0 auto}.page h2{font-size:20px;line-height:1.25;margin:38px 0 6px}.page h2:first-child{margin-top:0}
 .sum{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:20px;margin:14px 0}.sum>div>b{display:flex;gap:8px;align-items:center}
-.stack{margin:16px 0 18px}
-.acct{background:var(--ground);display:grid;grid-template-columns:44px minmax(0,1fr);padding:18px 20px 18px 8px;position:relative}.acct:first-child{border-radius:28px 28px 0 0}.acct:last-child{border-radius:0 0 28px 28px}.acct:only-child{border-radius:28px}
+.stack{margin:16px 0 18px;display:grid;gap:14px}
+.acct{background:var(--ground);display:grid;grid-template-columns:44px minmax(0,1fr);padding:18px 20px 18px 8px;position:relative}.acct{border-radius:28px}
 .acct .place{font-size:26px;line-height:1.1;font-weight:700;text-align:center;color:var(--who);display:flex;flex-direction:column;align-items:center;gap:6px}.acct .place .grip{font-size:14px}
 .acct.over{box-shadow:inset 0 4px 0 var(--who)}.acct.off{--ground:var(--shell);--who:var(--dim)}.acct.off .place{color:var(--dim)}
 .acct .windows{display:grid;grid-template-columns:repeat(auto-fit,minmax(205px,1fr));gap:12px 16px;margin-top:12px}.acct .row:first-child{flex-wrap:wrap}.acct .row:first-child button{padding:5px 10px}.acct .acts{margin-left:auto;display:flex;align-items:center;gap:8px}.acct .place{padding-top:1px}.acct input.name{border:0;background:none;font-weight:700;font-size:18px;padding:0 6px;margin-left:-6px;border-radius:var(--round);field-sizing:content;flex:none;min-width:60px;max-width:240px}
@@ -168,3 +171,14 @@ input[type=color]{width:52px;height:32px;padding:0;border:0;background:none}
 /* replies only: the steps go, pictures stay */
 .steps.quiet>:not(.shots),.steps.quiet:not(:has(.shots)){display:none}
 .chips button.fast b{color:var(--text);text-decoration:underline;text-decoration-thickness:2px;text-underline-offset:4px}
+
+/* each account keeps its own colour for its name and numbers, so neighbours do not run together */
+.acct input.name,.acct .meter.big .n:not(.bad){color:var(--who)}.acct .windows{border-top:1.5px solid color-mix(in oklab,var(--who),transparent 78%);padding-top:14px}.acct .meter.big .n small,.sum .meter.big .n small{color:var(--text)}
+.sum{background:var(--shell);border-radius:28px;padding:18px 22px}.sum>div:not(.plain) .meter.big .n:not(.bad){color:var(--who)}
+
+/* the simulator's live screen */
+.simbar select{flex:1;min-width:0;margin-right:6px}.simbar button{font-size:13.5px}.simscreen{flex:1;min-height:0;display:grid;place-items:center;padding:4px 16px 18px}.simscreen img{max-width:100%;max-height:100%;min-height:0;border-radius:34px;outline:1.5px solid var(--rule);cursor:pointer;touch-action:none;user-select:none}.simscreen img:focus-visible{outline:2px solid var(--text);outline-offset:2px}.simscreen p{max-width:300px;text-align:center}.simscreen>*{grid-area:1/1}
+
+/* import from Claude Code */
+.import .field{width:100%;margin:6px 0 14px}.from{background:var(--shell);border-radius:22px;padding:14px 20px;margin:0 0 12px}.from label{display:flex;gap:11px;align-items:center;min-width:0}.from input{flex:none}.fromhead b{flex:none;max-width:60%}.fromchat{padding:6px 0 0}.fromhead+.fromchat{padding-top:10px}.fromchat span:last-child{flex:none}.from .more{padding:4px 10px;margin:6px 0 -4px 14px;font-size:13px}.from.off,.fromchat:has(input:disabled){color:var(--dim)}
+#main>header button.primary:is(*,:hover){color:var(--on,var(--shell))}

@@ -2,6 +2,7 @@
 // hears as JSON lines. Speech is recognised on this Mac by Apple's Speech framework; nothing is sent
 // anywhere and no recording is kept. Closing its input ends the dictation.
 import AVFoundation
+import CoreAudio
 import Foundation
 import Speech
 
@@ -47,10 +48,20 @@ final class Feeder: @unchecked Sendable {
   }
 }
 
+// The microphone with this id, if it is connected.
+func inputDevice(_ uid: String) -> AudioDeviceID? {
+  var at = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyTranslateUIDToDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+  var id = AudioDeviceID(kAudioObjectUnknown), size = UInt32(MemoryLayout<AudioDeviceID>.size)
+  let ok = withUnsafePointer(to: uid as CFString) { AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &at, UInt32(MemoryLayout<CFString>.size), $0, &size, &id) }
+  return ok == noErr && id != kAudioObjectUnknown ? id : nil
+}
+func microphones() -> [AVCaptureDevice] { AVCaptureDevice.DiscoverySession(deviceTypes: [.microphone, .external], mediaType: .audio, position: .unspecified).devices.filter { inputDevice($0.uniqueID) != nil } }
+
 @main struct Dictate {
   static func main() async {
     let args = CommandLine.arguments
     if args.contains("--voices") { VoiceMode.voices(); return }
+    if args.contains("--inputs") { out(["default": AVCaptureDevice.default(for: .audio)?.localizedName ?? "", "list": microphones().map { ["id": $0.uniqueID, "name": $0.localizedName] }]); return }
     let env = ProcessInfo.processInfo.environment
     func option(_ n: String) -> String? { args.firstIndex(of: n).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } }
     guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier: option("--locale") ?? Locale.current.identifier)) else {
@@ -97,7 +108,15 @@ final class Feeder: @unchecked Sendable {
       } catch { fail("file", error.localizedDescription) }
     } else {
       guard await AVCaptureDevice.requestAccess(for: .audio) else { fail("permission", "Duo is not allowed to use the microphone.") }
+      let wanted = option("--input"), wantedName = option("--input-name") ?? "Your microphone"
       @Sendable func listen() throws {
+        if let wanted, let unit = engine.inputNode.audioUnit {
+          var now = AudioDeviceID(kAudioObjectUnknown), size = UInt32(MemoryLayout<AudioDeviceID>.size)
+          AudioUnitGetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &now, &size)
+          if var id = inputDevice(wanted) {
+            if id != now, AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &id, size) != noErr { out(["type": "status", "text": "\(wantedName) could not be used, so Duo is using this Mac’s microphone."]) }
+          } else { out(["type": "status", "text": "\(wantedName) is not connected, so Duo is using this Mac’s microphone."]) }
+        }
         let f = engine.inputNode.outputFormat(forBus: 0)
         guard f.sampleRate > 0, f.channelCount > 0 else { throw NSError(domain: "Duo", code: 1, userInfo: [NSLocalizedDescriptionKey: "No microphone was found."]) }
         engine.inputNode.removeTap(onBus: 0)
@@ -105,12 +124,17 @@ final class Feeder: @unchecked Sendable {
         engine.prepare()
         try engine.start()
       }
+      func using() -> String { // the id of the microphone really in use
+        var id = AudioDeviceID(kAudioObjectUnknown), size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        if let unit = engine.inputNode.audioUnit { AudioUnitGetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &id, &size) }
+        return microphones().first { inputDevice($0.uniqueID) == id }?.uniqueID ?? ""
+      }
       do { try listen() } catch { fail("microphone", "The microphone could not start: \(error.localizedDescription)") }
       // Headphones plugged in or taken out: carry on with the new microphone.
       let watch = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { _ in
         do { try listen() } catch { fail("microphone", "The microphone was disconnected.") }
       }
-      out(["type": "ready"])
+      out(["type": "ready", "mic": using()])
       await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
         DispatchQueue.global().async { while readLine() != nil {}; done.resume() }
       }

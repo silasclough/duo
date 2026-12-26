@@ -7,17 +7,17 @@ const { findTool, accountEnv, userClaudeSettings } = require('./tools');
 const { fromClaude, toMs } = require('./usage');
 const { imagesOf } = require('./media');
 const { DROPPED } = require('./network');
-const { BROWSER } = require('./names');
+const { BROWSER, SIMULATOR } = require('./names');
 
 const MODES = { ask: 'default', edits: 'acceptEdits', plan: 'plan', full: 'bypassPermissions' };
 
-const SHOWN = { mcp__web__search: 'WebSearch', mcp__web__read: 'WebFetch', ...Object.fromEntries(Object.entries(BROWSER).map(([k, v]) => [`mcp__browser__${k}`, v])) }; // Duo's stand-ins for local models
+const SHOWN = { mcp__web__search: 'WebSearch', mcp__web__read: 'WebFetch', ...Object.fromEntries(Object.entries(BROWSER).map(([k, v]) => [`mcp__browser__${k}`, v])), ...Object.fromEntries(Object.entries(SIMULATOR).map(([k, v]) => [`mcp__simulator__${k}`, v])) }; // Duo's stand-ins for local models
 const isAgent = (name) => name === 'Agent' || name === 'Task';
 
 function describeTool(tool, input = {}) {
   const name = SHOWN[tool] || tool;
   const i = input;
-  const main = ['command', 'file_path', 'notebook_path', 'pattern', 'url', 'query', 'description', 'skill', 'what', 'key', 'direction'].find((k) => i[k]);
+  const main = ['command', 'file_path', 'notebook_path', 'pattern', 'url', 'query', 'description', 'skill', 'what', 'key', 'direction', 'app', 'device'].find((k) => i[k]);
   const title = i.command || i.file_path || i.notebook_path || i.pattern || i.url || i.query || i.description || i.skill || i.what || i.key || i.direction || '';
   const paths = ['Edit', 'Write', 'NotebookEdit', 'MultiEdit'].includes(name) ? [i.file_path || i.notebook_path].filter(Boolean) : [];
   let diff = null;
@@ -115,20 +115,21 @@ const RETRY = { 429: 'Claude is limiting requests', 529: 'Claude is busy' };
 const retryReason = (m) => (m.error_status === null ? 'No connection to Claude' : RETRY[m.error_status] || 'Claude had a problem');
 
 class ClaudeSession extends EventEmitter {
-  constructor({ account, cwd, model, effort, mode, resume, notes, tool, web, browser, env }) {
+  constructor({ account, cwd, model, effort, mode, resume, copy, notes, tool, web, browser, simulator, env }) {
     super();
     const args = ['--include-partial-messages', '--permission-prompt-tool', 'stdio', '--permission-mode', MODES[mode] || 'default'];
     if (model) args.push('--model', model);
     if (effort && effort !== 'default') args.push('--effort', effort);
     if (resume) args.push('--resume', resume);
+    if (resume && copy) args.push('--fork-session'); // an imported chat: leave the original alone
     if (notes) args.push('--append-system-prompt', notes);
-    const servers = { ...(tool && { duo: { type: 'stdio', ...tool, timeout: 3600000 } }), ...(web && { web: { type: 'stdio', ...web } }), ...(browser && { browser: { type: 'stdio', ...browser } }) };
-    const allowed = [...(tool ? ['mcp__duo__delegate_tasks'] : []), ...(web ? ['mcp__web__search', 'mcp__web__read'] : []), ...(browser ? ['mcp__browser'] : [])];
+    const servers = { ...(tool && { duo: { type: 'stdio', ...tool, timeout: 3600000 } }), ...(web && { web: { type: 'stdio', ...web } }), ...(browser && { browser: { type: 'stdio', ...browser } }), ...(simulator && { simulator: { type: 'stdio', ...simulator } }) };
+    const allowed = [...(tool ? ['mcp__duo__delegate_tasks'] : []), ...(web ? ['mcp__web__search', 'mcp__web__read'] : []), ...(browser ? ['mcp__browser'] : []), ...(simulator ? ['mcp__simulator'] : [])];
     if (allowed.length) args.push('--mcp-config', JSON.stringify({ mcpServers: servers }), '--allowedTools', allowed.join(','));
     const settings = !account.system && userClaudeSettings();
     if (settings) args.push('--settings', settings);
     if (account.provider === 'local') args.push('--disallowedTools', 'WebSearch'); // runs on Anthropic's servers only
-    this.sessionId = resume || null;
+    this.sessionId = (!copy && resume) || null;
     this.local = account.provider === 'local';
     this.blocks = new Map();
     this.asks = new Map();
@@ -268,4 +269,4 @@ class ClaudeSession extends EventEmitter {
   close() { this.p.kill(); }
 }
 
-module.exports = { ClaudeSession, ClaudeProcess, inspect, describeTool, isAgent, modelName };
+module.exports = { ClaudeSession, ClaudeProcess, inspect, describeTool, isAgent, modelName, textOf };

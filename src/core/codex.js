@@ -1,7 +1,7 @@
 'use strict';
 // Drives the official `codex app-server`. One server per ChatGPT account, many chats on it.
 const { spawn } = require('child_process');
-const { BROWSER } = require('./names');
+const { BROWSER, SIMULATOR } = require('./names');
 const { EventEmitter } = require('events');
 const readline = require('readline');
 const { findTool, accountEnv } = require('./tools');
@@ -81,7 +81,8 @@ const MODES = {
 function describeItem(i) {
   if (i.type === 'commandExecution') return { name: 'Command', title: i.command, paths: [], diff: null, detail: '' };
   if (i.type === 'fileChange') return { name: 'Edit', title: i.changes.map((c) => c.path).join(', '), paths: i.changes.map((c) => c.path), diff: i.changes.map((c) => c.diff).join('\n').slice(0, 40000), detail: '' };
-  if (i.type === 'mcpToolCall' && i.server === 'browser' && BROWSER[i.tool]) { const a = i.arguments || {}; return { name: BROWSER[i.tool], title: String(a.url || a.what || a.key || a.direction || ''), paths: [], diff: null, detail: a.text ? String(a.text).slice(0, 4000) : '' }; }
+  const own = i.type === 'mcpToolCall' && { browser: BROWSER, simulator: SIMULATOR }[i.server];
+  if (own && own[i.tool]) { const a = i.arguments || {}; return { name: own[i.tool], title: String(a.url || a.what || a.key || a.direction || a.app || a.device || ''), paths: [], diff: null, detail: a.text ? String(a.text).slice(0, 4000) : '' }; }
   if (i.type === 'mcpToolCall') return { name: i.tool, title: i.server, paths: [], diff: null, detail: JSON.stringify(i.arguments, null, 2).slice(0, 4000) };
   if (i.type === 'webSearch') return { name: 'Web search', title: i.query || '', paths: [], diff: null, detail: '' };
   if (i.type === 'imageView') return { name: 'View image', title: i.path, paths: [], diff: null, detail: '', media: [i.path] };
@@ -92,9 +93,9 @@ function describeItem(i) {
 const written = (c) => (Array.isArray(c) ? c.map((b) => (b.type === 'text' ? b.text : b.type === 'image' ? '[image]' : JSON.stringify(b))).join('\n') : JSON.stringify(c));
 
 class CodexSession extends EventEmitter {
-  constructor({ server, cwd, model, effort, mode, resume, notes, tool, browser }) {
+  constructor({ server, cwd, model, effort, mode, resume, notes, tool, browser, simulator }) {
     super();
-    Object.assign(this, { server, cwd, model, effort, mode, notes, resume, tool, browser });
+    Object.assign(this, { server, cwd, model, effort, mode, notes, resume, tool, browser, simulator });
     this.sessionId = null; this.asks = new Map(); this.items = new Map(); this.busy = false; this.turnId = null;
     this.onNote = (m) => this.note(m);
     this.onReq = (m) => this.ask(m);
@@ -112,7 +113,7 @@ class CodexSession extends EventEmitter {
     const plan = this.mode === 'plan' ? 'Only investigate and propose a plan. Do not change anything.' : '';
     const extra = [this.notes, plan].filter(Boolean).join('\n\n');
     if (extra) base.developerInstructions = extra;
-    const servers = { ...(this.tool && { duo: { ...this.tool, tool_timeout_sec: 3600, default_tools_approval_mode: 'approve' } }), ...(this.browser && { browser: { ...this.browser, tool_timeout_sec: 120, default_tools_approval_mode: 'approve' } }) };
+    const servers = { ...(this.tool && { duo: { ...this.tool, tool_timeout_sec: 3600, default_tools_approval_mode: 'approve' } }), ...(this.browser && { browser: { ...this.browser, tool_timeout_sec: 120, default_tools_approval_mode: 'approve' } }), ...(this.simulator && { simulator: { ...this.simulator, tool_timeout_sec: 300, default_tools_approval_mode: 'approve' } }) };
     if (Object.keys(servers).length) base.config = { mcp_servers: servers };
     const r = this.resume
       ? await this.server.request('thread/resume', { threadId: this.resume, excludeTurns: true, ...base })

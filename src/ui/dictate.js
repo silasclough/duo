@@ -1,5 +1,5 @@
 'use strict';
-/* global $, h, call, toast, draft, thread, cur, Sounds */
+/* global S, menu, $, h, call, toast, draft, thread, cur, Sounds */
 // The microphone button. Words land where the cursor is. Typing, switching chats or Escape ends it.
 const Dictate = (() => {
   let run = null; // { id, chat, pre, post, shown, ours, state, level, ended }
@@ -36,7 +36,12 @@ const Dictate = (() => {
   function paint() { const old = $('.mic'); if (old) old.replaceWith(button()); Wave.show(); }
   function button() {
     const s = run ? run.state : ''; const label = { '': 'Dictate', starting: 'Starting…', on: 'Listening', checking: 'Checking…' }[s];
-    const el = h('button.mic', { class: s, title: s ? 'Stop dictating (Esc)' : 'Dictate (⌘⇧D)', 'aria-label': s ? 'Stop dictating' : 'Dictate', 'aria-pressed': String(!!s), disabled: s === 'checking', onclick: toggle }); const icon = h('span.micicon'); icon.innerHTML = MIC; el.append(icon, ...(s ? [label] : [])); return el;
+    const el = h('button.mic', { class: s, title: s ? 'Stop dictating (Esc)' : `Dictate (⌘⇧D)\nMicrophone: ${S.settings.mic ? S.settings.mic.name : 'same as this Mac'}. Right-click to change it.`, oncontextmenu: (e) => { e.preventDefault(); choose(); }, 'aria-label': s ? 'Stop dictating' : 'Dictate', 'aria-pressed': String(!!s), disabled: s === 'checking', onclick: toggle }); const icon = h('span.micicon'); icon.innerHTML = MIC; el.append(icon, ...(s ? [label] : [])); return el;
+  }
+  // Right-click: which microphone to use. A change while dictating counts from the next time.
+  async function choose() {
+    const m = await call('microphones'); const at = $('.mic'); if (!m || !at) return; const now = S.settings.mic; const set = (mic) => () => { call('setSettings', { mic }); if (run) toast('The new microphone is used from your next dictation.'); };
+    $('#pop').hidden = true; menu(at, [{ head: 'Microphone' }, { name: 'Same as this Mac', note: m.default ? `Now: ${m.default}` : '', on: !now, go: set(null) }, ...m.list.map((x) => ({ name: x.name, on: !!now && now.id === x.id, go: set(x) })), ...(now && !m.list.some((x) => x.id === now.id) ? [{ name: now.name, note: 'Not connected. Duo uses the Mac’s until it is back.', on: true, go: set(now) }] : [])]);
   }
   async function start() {
     const b = box(); if (!b || !thread() || run) return;

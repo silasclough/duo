@@ -4,7 +4,7 @@
 const fs = require('fs');
 const path = require('path');
 const readline = require('readline');
-const { spawn } = require('child_process');
+const { spawn, execFile } = require('child_process');
 const { EventEmitter } = require('events');
 const { newId } = require('./store');
 
@@ -24,13 +24,18 @@ class Dictation extends EventEmitter {
   }
 
   words(more = []) { return [...new Set([...WORDS, ...more])].join('\n'); }
-  start(words = []) {
+  // The microphones on this Mac: { default: name, list: [{ id, name }] }
+  inputs() {
+    return new Promise((ok) => { if (!this.native) { ok({ default: '', list: [] }); return; } execFile(this.native, ['--inputs'], { timeout: 8000 }, (e, out) => { try { ok(JSON.parse(out)); } catch { ok({ default: '', list: [] }); } }); });
+  }
+  start(words = [], mic = null) {
     if (!this.native) throw new Error('Dictation is missing from this copy of Duo.');
     if (this.now) throw new Error('Dictation is already on.');
     fs.mkdirSync(this.dir, { recursive: true, mode: 0o700 });
     const id = newId();
     const file = path.join(this.dir, `${id}.caf`);
     const args = ['--save', file];
+    if (mic) args.push('--input', mic.id, '--input-name', mic.name);
     if (process.env.DUO_DICTATE_FILE) args.push('--file', process.env.DUO_DICTATE_FILE);
     const proc = spawn(this.native, args, { env: { ...process.env, DUO_WORDS: this.words(words) }, stdio: ['pipe', 'pipe', 'ignore'] });
     const run = { id, file, proc, finals: '', failed: false };

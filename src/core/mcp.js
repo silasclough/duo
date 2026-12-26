@@ -4,10 +4,10 @@ const net = require('net');
 const readline = require('readline');
 
 // tools: [{ name, description, inputSchema, run(args) -> text, or a list of MCP content }]
-function serve(name, tools) {
+function serve(name, tools, { always = true } = {}) {
   const reply = (o) => process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...o })}\n`);
   // Always loaded: smaller models do not think of looking for a tool they were not shown.
-  const list = tools.map(({ run, ...t }) => ({ ...t, _meta: { 'anthropic/alwaysLoad': true } }));
+  const list = tools.map(({ run, ...t }) => (always ? { ...t, _meta: { 'anthropic/alwaysLoad': true } } : t));
   readline.createInterface({ input: process.stdin }).on('line', async (l) => {
     let m;
     try { m = JSON.parse(l); } catch { return; }
