@@ -30,7 +30,7 @@ $P -c "Set :NSMicrophoneUsageDescription Duo uses the microphone only while you 
 find "$APP" -name '._*' -delete; xattr -cr "$APP"
 SIGN=${DUO_SIGN:-$(security find-identity -v -p codesigning | awk '/Developer ID Application/{print $2; exit}')}; SIGN=${SIGN:--}; STAMP=--timestamp=none; [ -z "${DUO_RELEASE:-}" ] || STAMP=--timestamp
 sign() { codesign --force $STAMP --options runtime --entitlements scripts/entitlements.plist -s "$SIGN" "$1"; }
-F="$C/Frameworks"; find "$F/Electron Framework.framework/Versions/A" -type f \( -name '*.dylib' -o -name chrome_crashpad_handler \) -print0 | while IFS= read -r -d '' f; do sign "$f"; done
+F="$C/Frameworks"; find "$F/Electron Framework.framework/Versions/A" -type f \( -name '*.dylib' -o -path '*/Helpers/*' \) -print0 | while IFS= read -r -d '' f; do sign "$f"; done
 for f in "$F"/*.framework; do find "$f" -name ShipIt -type f -print0 | while IFS= read -r -d '' x; do sign "$x"; done; sign "$f"; done
 for f in "$F"/*.app; do sign "$f"; done
 sign "$C/MacOS/dictate"; codesign --force $STAMP --options runtime --entitlements scripts/simulator.plist -s "$SIGN" "$C/MacOS/simulator"; sign "$APP"; codesign --verify --deep --strict "$APP"; echo "Built $APP"
