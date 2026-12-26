@@ -39,6 +39,63 @@ test('chats', { concurrency: 6 }, async (t) => {
     it('every account out: says who returns first and stops', [['claude', { ...A, limit: 1 }], ['codex', { ...G, limit: 1 }]], {}, async ({ say, list }) => {
       const e = await say('x'); assert.match(last(e, 'error').text, /out of usage.*first/); assert.equal(list[0].prompts().length, 1); assert.equal(list[1].prompts().length, 1);
     }),
+    it('a dropped connection waits, then carries on in the same conversation', [['claude', { ...A, drop: 1, partial: 1, retry: null }], ['claude', B]], {}, async ({ say, engine, list }) => {
+      const seen = []; let looks = 0; engine.recheck = 10; engine.on('status', (m) => seen.push(m.text));
+      engine.reachable = async (p) => { assert.equal(p, 'claude'); looks += 1; if (looks < 3) return false; list[0].set(A); return true; };
+      const e = await say('build it'); const p = list[0].prompts();
+      assert.match(last(e, 'assistant').text, /a@example/); assert.equal(last(e, 'error'), undefined); assert.equal(looks, 3);
+      assert.equal(p.length, 2); assert.equal(p[1].old, 1); assert.match(p[1].prompt, /connection dropped/); assert.equal(list[1].prompts().length, 0);
+      assert.equal(e.filter((x) => x.type === 'user').length, 1); assert.ok(seen.some((t) => /No connection to Claude\. Trying again/.test(t))); assert.ok(seen.some((t) => /carries on when it/.test(t)));
+    }),
+    it('ChatGPT gets the request again after a dropped connection', [['codex', { ...G, drop: 1 }]], {}, async ({ say, engine, list }) => {
+      engine.recheck = 10; engine.reachable = async () => { list[0].set(G); return true; };
+      const e = await say('build it'); assert.match(last(e, 'assistant').text, /codex/); assert.match(list[0].prompts()[1].prompt, /lost its internet connection[^]*/); assert.match(list[0].prompts()[1].prompt, /USER: build it/);
+    }),
+    it('Stop ends the wait at once', [['claude', { ...A, drop: 1 }]], {}, async ({ say, engine, thread }) => {
+      engine.recheck = 60000; engine.on('status', (m) => { if (/carries on/.test(m.text)) setTimeout(() => engine.stop(thread.id), 20); });
+      const e = await say('x'); assert.equal(last(e, 'notice').text, 'Stopped.'); assert.equal(last(e, 'error'), undefined);
+    }),
+    it('gives up when the provider is in reach but nothing gets through', [['claude', { ...A, drop: 1 }]], {}, async ({ say, engine, list }) => {
+      engine.recheck = 1; engine.reachable = async () => true; const e = await say('x'); assert.match(last(e, 'error').text, /ENOTFOUND/); assert.equal(list[0].prompts().length, 6);
+    }),
+    it('a busy Claude is named as busy and is not treated as offline', [['claude', { ...A, retry: 529, fail: 'API Error: 529 Overloaded' }]], {}, async ({ say, engine, list }) => {
+      const seen = []; engine.on('status', (m) => seen.push(m.text)); engine.reachable = async () => assert.fail('must not wait');
+      const e = await say('x'); assert.match(last(e, 'error').text, /529/); assert.ok(seen.some((t) => /Claude is busy/.test(t))); assert.equal(list[0].prompts().length, 1);
+    }),
+    it('helpers wait out a dropped connection too', [['claude', { ...A, drop: 1 }], ['codex', G]], {}, async ({ say, engine, list, thread }) => {
+      thread.model = { provider: 'codex', id: 'gpt-astra' }; thread.helpers = { provider: 'claude', id: 'opus' };
+      engine.recheck = 10; engine.reachable = async () => { list[0].set(A); return true; };
+      const e = await say('use the team'); const cards = e.filter((x) => x.type === 'helper'); assert.equal(cards.length, 2); assert.ok(cards.every((c) => c.status === 'ok'), JSON.stringify(cards)); 
+    }),
+    it('a Claude chat can use a ChatGPT agent by name, and the other way round, without setup', [['claude', A], ['codex', G]], {}, async ({ say, engine, list, thread }) => {
+      await say('hi'); const tool = engine.helperTool(thread.id); assert.match(tool.env.DUO_MODELS, /gpt-astra/); assert.match(tool.env.DUO_MODELS, /"opus"/);
+      const ask = async (model) => { engine.running.set(thread.id, { queue: [], sessions: new Set(), wake: new Set() }); try { return await engine.delegate(thread.id, [{ title: 'T', task: 'job', model }]); } finally { engine.running.delete(thread.id); } };
+      assert.match(await ask('gpt-astra'), /codex says hi/); assert.match(await ask('opus'), /a@example/); assert.match(await ask('luna-99'), /not available.*gpt-astra/s);
+      list[1].set({ ...G, limit: 1 }); assert.match(await ask('gpt-astra'), /gpt-astra was not available, so .* did this instead/);
+      thread.helpers = { off: true }; await assert.rejects(ask('opus'), /not available right now/);
+    }),
+    it('Fast mode runs six small agents at once and combines them', [['claude', { ...A, haiku: 1, used: 60 }], ['claude', { ...B, haiku: 1, used: 10 }]], {}, async ({ say, engine, list, thread, store }) => {
+      await say('hi'); thread.fast = true; list[1].set({ ...B, haiku: 1, used: 10, slow: 400 }); let most = 0; engine.on('entry', () => { most = Math.max(most, store.getEntries(thread.id).filter((e) => e.type === 'helper' && e.status === 'running').length); });
+      const go = async (tasks) => { engine.running.set(thread.id, { queue: [], sessions: new Set(), wake: new Set() }); try { return await engine.delegate(thread.id, tasks); } finally { engine.running.delete(thread.id); } };
+      const tasks = (n) => Array.from({ length: n }, (_, i) => ({ title: `P${i}`, task: 'job' }));
+      const r = await go(tasks(8)); assert.equal((r.match(/b@example/g) || []).length, 8); assert.equal(most, 6); assert.ok(list[1].prompts().every((p) => p.model === 'haiku'));
+      engine.running.set(thread.id, { queue: [], sessions: new Set(), wake: new Set() }); await engine.delegate(thread.id, tasks(1), 'Use tabs.'); engine.running.delete(thread.id); assert.match(list[1].prompts().pop().prompt, /^Use tabs\.\n\nYour task: job/);
+      await assert.rejects(go(tasks(13)), /between 1 and 12/); thread.fast = false; await assert.rejects(go(tasks(7)), /between 1 and 6/);
+      thread.fast = true; store.data.usage[list[1].id] = { windows: [{ key: 'five_hour', used: 85, scope: null }] }; store.data.usage[list[0].id] = { windows: [{ key: 'five_hour', used: 95, scope: null }] }; assert.equal(engine.atOnce(thread), 2);
+    }),
+    it('Fast mode moves a part to the next small model when an account runs out', [['claude', { ...A, haiku: 1 }], ['claude', { ...B, haiku: 1 }]], {}, async ({ say, engine, list, thread, store }) => {
+      await say('hi'); thread.fast = true; list[0].set({ ...A, haiku: 1, limit: 1 }); store.data.usage = {};
+      engine.running.set(thread.id, { queue: [], sessions: new Set(), wake: new Set() }); const r = await engine.delegate(thread.id, [{ title: 'T', task: 'job' }]); engine.running.delete(thread.id);
+      assert.match(r, /b@example/); assert.equal(list[1].prompts().pop().model, 'haiku');
+    }),
+    it('Fast mode tells the model, uses the chosen agent model, and never picks a local one', [['claude', { ...A, haiku: 1 }], ['local', { kind: 'lmstudio' }]], {}, async ({ engine, list, thread, store }) => {
+      thread.fast = true; const p = store.project(thread.projectId); assert.match(engine.notesFor(p, engine.team(thread, list[0]), list[0]), /Fast mode is on[^]*set model to opus for those/); assert.equal(engine.helperTool(thread.id).env.DUO_MAX_TASKS, '12');
+      assert.equal(engine.team(thread, list[1]), null); list[0].enabled = false; assert.equal(engine.quick(thread), null); list[0].enabled = true;
+      thread.fast = false; assert.doesNotMatch(engine.notesFor(p, engine.team(thread, list[0]), list[0]), /Fast mode/);
+    }),
+    it('a local chat stays on this Mac unless agents are chosen', [['claude', A], ['local', { kind: 'lmstudio' }]], {}, async ({ engine, list, thread }) => {
+      assert.equal(engine.team(thread, list[1]), null); assert.ok(engine.team(thread, list[0])); thread.helpers = { provider: 'claude', id: 'opus' }; assert.ok(engine.team(thread, list[1]));
+    }),
     it('switching off stops at the limit', [['claude', { ...A, limit: 1 }], ['claude', B]], { switchMode: 'off' }, async ({ say, list }) => {
       const e = await say('x'); assert.match(last(e, 'error').text, /Switching is off/); assert.equal(list[1].prompts().length, 0);
     }),

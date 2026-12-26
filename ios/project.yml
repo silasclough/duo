@@ -1,0 +1,37 @@
+# Makes Duo.xcodeproj: run `xcodegen` in this folder after adding or removing files.
+name: Duo
+options: { bundleIdPrefix: com.silasclough, deploymentTarget: { iOS: "18.0" }, createIntermediateGroups: true }
+settings:
+  base: { SWIFT_VERSION: "5.0", MARKETING_VERSION: "0.1", CURRENT_PROJECT_VERSION: "1", TARGETED_DEVICE_FAMILY: "1", CODE_SIGN_STYLE: Automatic, ENABLE_USER_SCRIPT_SANDBOXING: YES }
+targets:
+  Duo:
+    type: application
+    platform: iOS
+    sources: [Duo]
+    settings: { base: { PRODUCT_BUNDLE_IDENTIFIER: com.silasclough.duo.remote, ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon } }
+    info:
+      path: Duo/Info.plist
+      properties:
+        CFBundleDisplayName: Duo
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        NSCameraUsageDescription: Duo uses the camera only to scan the pairing code on your Mac.
+        ITSAppUsesNonExemptEncryption: false
+        # The Mac's certificate is made by Duo, so iOS cannot check it the usual way. Link.swift checks its exact
+        # fingerprint instead and only ever opens https. Limited to Tailscale's address range and this device.
+        NSAppTransportSecurity:
+          NSExceptionDomains:
+            100.64.0.0/10: { NSExceptionAllowsInsecureHTTPLoads: true }
+            127.0.0.1: { NSExceptionAllowsInsecureHTTPLoads: true }
+  DuoTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [Tests]
+    dependencies: [{ target: Duo }]
+    settings: { base: { GENERATE_INFOPLIST_FILE: YES } }
+schemes:
+  Duo:
+    build: { targets: { Duo: all, DuoTests: [test] } }
+    test: { targets: [DuoTests] }

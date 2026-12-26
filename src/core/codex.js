@@ -139,7 +139,9 @@ class CodexSession extends EventEmitter {
       return { status: 'limit', message: err.message, until: full.length ? Math.max(...full.map((w) => w.resetsAt)) * 1000 : null, scope: null };
     }
     if (info === 'unauthorized' || /not logged in|authentication required|401 unauthorized/i.test(err.message)) return { status: 'auth', message: err.message };
-    return { status: 'error', message: err.message };
+    // These name a failed connection; with a status, the server did answer.
+    const lost = info && typeof info === 'object' && ['httpConnectionFailed', 'responseStreamConnectionFailed', 'responseStreamDisconnected', 'responseTooManyFailedAttempts'].find((k) => info[k]);
+    return { status: 'error', message: err.message, offline: !!lost && info[lost].httpStatusCode == null };
   }
   finish(r) {
     this.busy = false; this.turnId = null;

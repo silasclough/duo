@@ -12,6 +12,7 @@ const files = require('./core/files');
 const { Dictation } = require('./core/dictation');
 const { Voice } = require('./core/voice');
 const { Media } = require('./core/media');
+const { Remote } = require('./core/remote');
 const { Browser } = require('./browser');
 
 if (process.env.DUO_DATA) app.setPath('userData', process.env.DUO_DATA);
@@ -19,7 +20,7 @@ if (!app.requestSingleInstanceLock()) app.quit();
 
 protocol.registerSchemesAsPrivileged([{ scheme: 'duo-media', privileges: { standard: true, secure: true, stream: true } }]);
 const media = new Media();
-let dictation; let voice; let browser; let win; let store; let accounts; let engine; let poll;
+let remote; let dictation; let voice; let browser; let win; let store; let accounts; let engine; let poll;
 const push = (m) => { if (win && !win.isDestroyed()) win.webContents.send('push', m); };
 
 const BROWSERS = [
@@ -74,8 +75,9 @@ const api = {
   },
   async setThread(id, change) {
     const t = need(store.thread(id), 'chat');
-    if (change.mode === 'full' && t.mode !== 'full' && !await confirm('Give this chat full access?', 'It can run any command and change or delete any file on this Mac without asking you first. This applies to every account and helper this chat uses.', 'Allow full access')) return;
+    if (change.mode === 'full' && t.mode !== 'full' && !await confirm('Give this chat full access?', 'It can run any command and change or delete any file on this Mac without asking you first. This applies to every account and agent this chat uses.', 'Allow full access')) return;
     for (const k of ['title', 'model', 'effort', 'mode', 'startWith', 'helpers']) if (k in change) t[k] = change[k];
+    if ('fast' in change) t.fast = !!change.fast;
     store.save(); pushState();
   },
   send(id, text, list) { engine.send(id, String(text), (list || []).map((f) => ({ path: String(f.path) }))); },
@@ -160,6 +162,7 @@ const api = {
     for (const k of ['sounds', 'webSearch', 'shareSetup', 'browser']) if (k in s) d[k] = !!s[k];
     if (s.look) { for (const k of Object.keys(d.look)) if (typeof s.look[k] === 'string') d.look[k] = s.look[k].slice(0, 80); applyMode(); }
     for (const k of ['switchMode', 'switchOrder', 'threshold']) if (k in s) d[k] = s[k];
+    if (['replies', 'folded', 'steps', 'full'].includes(s.detail)) d.detail = s.detail;
     if (s.fallbackModels) Object.assign(d.fallbackModels, s.fallbackModels);
     store.save(); pushState();
   },
@@ -176,6 +179,7 @@ const api = {
   async openSetup(p) { if (!api.setup().files.some((f) => f.path === p)) throw new Error('That file is no longer there.'); const e = await shell.openPath(p); if (e) shell.showItemInFolder(p); },
   openLink(url) { const u = new URL(url); if (['https:', 'http:', 'mailto:'].includes(u.protocol)) return shell.openExternal(u.href); return null; },
   copy: (t) => clipboard.writeText(String(t)),
+  remote: (what, x) => remote.ui(what, x),
 };
 
 ipcMain.handle('duo', async (e, name, args) => {
@@ -223,6 +227,7 @@ app.whenReady().then(() => {
     }); n.show();
   };
   engine.on('ask', ({ threadId }) => alert(threadId, 'Needs your answer')); engine.on('finished', ({ threadId }) => alert(threadId, 'Finished', true));
+  remote = new Remote(store, engine); remote.on('changed', () => push({ type: 'remote' })); if (remote.enabled) remote.start();
   const send = (action) => () => push({ type: 'menu', action });
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     { label: 'Duo', submenu: [{ role: 'about' }, { type: 'separator' }, { label: 'Settings…', accelerator: 'Cmd+,', click: send('settings') }, { type: 'separator' }, { role: 'services' }, { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }, { role: 'quit' }] },
@@ -237,7 +242,7 @@ app.whenReady().then(() => {
   poll = setInterval(() => accounts.checkAll(), 5 * 60 * 1000);
   app.on('activate', () => { if (!win || win.isDestroyed()) createWindow(); else win.show(); });
 });
-app.on('window-all-closed', () => { if (!engine || !engine.busy()) app.quit(); });
+app.on('window-all-closed', () => { if (!engine || (!engine.busy() && !remote.enabled)) app.quit(); });
 let quitting = false;
 app.on('before-quit', (e) => {
   if (quitting || !engine) return;
@@ -245,5 +250,5 @@ app.on('before-quit', (e) => {
     const r = dialog.showMessageBoxSync(win, { type: 'warning', message: `${engine.running.size ? 'A chat' : 'An agent'} is still working. Quit anyway?`, detail: 'It will stop where it is. You can carry on from there later.', buttons: ['Quit', 'Cancel'], defaultId: 1, cancelId: 1 });
     if (r === 1) { e.preventDefault(); return; }
   }
-  quitting = true; clearInterval(poll); voice.close(); dictation.close(); engine.close(); accounts.close(); store.flush();
+  quitting = true; clearInterval(poll); remote.close(); voice.close(); dictation.close(); engine.close(); accounts.close(); store.flush();
 });

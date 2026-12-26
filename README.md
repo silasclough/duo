@@ -7,7 +7,7 @@ One Mac app for all your Claude and ChatGPT plans, plus local models from LM Stu
 - Instructions are links to the live `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`, never copies, and are checked before every chat (`prepareDir` in `src/core/tools.js`). Whoever has no file of their own reads the other's. ChatGPT and local models also get the index of what Claude Code remembered about the project.
 - Chats without a project work in `chats` in the data folder.
 
-`src/core`: `engine` runs chats, switching and helpers; `router` picks the account; `handoff` writes the catch-up; `usage` reads the meters; `local` talks to LM Studio and Ollama; `claude` and `codex` talk to the tools; `accounts` handles sign-in.
+`src/core`: `engine` runs chats, switching, reconnecting and agents; `router` picks the account; `handoff` writes the catch-up; `usage` reads the meters; `local` talks to LM Studio and Ollama; `claude` and `codex` talk to the tools; `accounts` handles sign-in.
 
 Pictures and videos (`src/core/media.js`, `src/ui/media.js`) show inside chats when a step returns or makes one, or a reply names one. Copies of returned pictures are kept in `media/<chat>` in the data folder and go to the Trash with the chat. Nothing is loaded from the web. `src/ui/steps.js` folds steps in a row into one line.
 
@@ -15,8 +15,14 @@ Dictation (`native/dictate.swift`, `src/core/dictation.js`, `src/ui/dictate.js`)
 
 Voice mode (`native/voice.swift`, `src/core/voice.js`, `src/core/spoken.js`, `src/ui/voice.js`) uses the same recognition plus the Kokoro voice in `~/Library/Application Support/Duo/kokoro` (falls back to a Mac voice). `npx electron test/voice.js shots` holds whole spoken conversations with recorded speech.
 
-Agents (`src/ui/agents.js`): one page for Duo's helpers and the agents Claude starts itself. Claude's own can outlast a reply; `watch` and `wake` in `engine.js` follow them and show the answer Claude gives when one reports back.
+Agents (`src/ui/agents.js`): one page for Duo's agents and the ones Claude starts itself. Claude's own can outlast a reply; `watch` and `wake` in `engine.js` follow them and show the answer Claude gives when one reports back.
 
 Local models search the web through `src/core/web-server.js`, which asks Exa's public search service (no account; it has a rate limit). Pages can be read without asking only if they came up in a search. Themes and fonts are in `src/ui/look.js` and at the end of `style.css`; sounds are made in `src/ui/sounds.js`.
 
-Browser (`src/browser.js`, `src/core/browser-server.js`, `src/ui/browser.js`): each chat has one page, which its assistant can open, read, click and type in without permission questions, and which the user sees in the Browser panel. Helpers do not get it. Pages keep working while out of sight. It has its own sign-ins (`persist:browser`), opens only http and https, blocks downloads and page permissions, and leaves passwords (except on localhost) and file choosers to the user. In plan mode pages can only be opened and read.
+Browser (`src/browser.js`, `src/core/browser-server.js`, `src/ui/browser.js`): each chat has one page, which its assistant can open, read, click and type in without permission questions, and which the user sees in the Browser panel. Agents do not get it. Pages keep working while out of sight. It has its own sign-ins (`persist:browser`), opens only http and https, blocks downloads and page permissions, and leaves passwords (except on localhost) and file choosers to the user. In plan mode pages can only be opened and read.
+
+Agents on other models: any Claude or ChatGPT chat can hand work to a model by name (`delegate_tasks` in `src/core/helper-server.js`). Saved chats still call them `helpers`. Chats on a local model only do this after the user picks a model under Agents.
+
+Fast mode (per chat, `thread.fast`): the chat's own model splits a job, and Haiku or Luna do the parts, on the account with the most usage left (`quick` in `engine.js`). Six run at once, two when that account is past 80%.
+
+Phone remote (`src/core/remote.js`, `ios/`): off by default, only on this Mac's Tailscale address, paired by a one-time QR code. `node --test test/remote.test.js` and `npx electron test/remote-window.js shots` check it.

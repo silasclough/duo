@@ -11,6 +11,7 @@ const DEFAULT_SETTINGS = {
   threshold: 100, // % used at which an account counts as finished
   fallbackModels: { claude: 'opus', codex: '' }, // '' = that provider's default
   shareSetup: true,
+  detail: 'folded', // how much of the work a chat shows: replies | folded | steps | full
   sounds: true, // reply finished, dictation on and off
   webSearch: true, // for local models; Claude and ChatGPT have their own
   browser: true, // assistants may use Duo's own browser

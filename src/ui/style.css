@@ -165,3 +165,6 @@ input[type=color]{width:52px;height:32px;padding:0;border:0;background:none}
 /* the browser: Duo draws the bar, the page is laid over the empty space */
 #panel.wide{width:max(420px,min(54vw,1000px))}#app:not(.slim) #panel.wide{width:max(400px,min(46vw,1000px))}.web{flex:1;min-height:0;display:flex;flex-direction:column}.webbar{display:flex;gap:2px;align-items:center;padding:0 10px 10px;flex:none}.webbar button{font-size:18px;line-height:1.2;padding:3px 10px}.webbar input{flex:1;min-width:0;font-size:13px;margin:0 4px}.webpage{flex:1;min-height:0;background:var(--tile);display:grid;place-items:center;padding:0}.webpage p{max-width:300px;text-align:center;padding:20px}
 @media(max-width:1050px){#app:not(.slim) #panel.wide{width:44vw}}
+/* replies only: the steps go, pictures stay */
+.steps.quiet>:not(.shots),.steps.quiet:not(:has(.shots)){display:none}
+.chips button.fast b{color:var(--text);text-decoration:underline;text-decoration-thickness:2px;text-underline-offset:4px}

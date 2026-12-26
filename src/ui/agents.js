@@ -21,7 +21,7 @@ const Agents = (() => {
     // Keep what the reader has opened.
     card.open = new Set(); card.asked = new Set(); for (const el of page.querySelectorAll('.agent')) for (const d of el.querySelectorAll('details[open]')) (d.querySelector('summary').textContent === 'What it was asked' ? card.asked : card.open).add(el.dataset.id);
     page.firstChild.replaceChildren(...(list.length ? [h('h2', {}, on.length ? `${on.length} working now` : 'Nothing working right now'), h('div.agentgrid', {}, on.map(card)), past.length ? h('h2', {}, 'Finished') : '', h('div.agentgrid', {}, past.map(card))]
-      : [h('div.empty', {}, h('h1', {}, 'No agents yet'), h('span.dim', {}, 'When a chat hands out work, each agent appears here with every step it takes. Choose a model under Helpers in a chat to let it do that, or just ask Claude to use agents.'))]));
+      : [h('div.empty', {}, h('h1', {}, 'No agents yet'), h('span.dim', {}, 'When a chat hands out work, each agent appears here with every step it takes. Choose a model under Agents in a chat, or just say which model to use, such as “have Luna check this”.'))]));
   }
   setInterval(() => { for (const el of document.querySelectorAll('.agent:not(.past)')) { const x = all.get(el.dataset.id); if (x) el.querySelector('.time').textContent = time(x.entry); } }, 1000);
   return {

@@ -23,7 +23,7 @@ const wait = (ms) => new Promise((ok) => setTimeout(ok, ms));
 const fail = (m) => { console.log('FAIL', m); process.exitCode = 1; };
 app.whenReady().then(async () => {
   const server = await require('./fakes/local-server').start({ kind: 'lmstudio' });
-  setTimeout(() => { console.log('FAIL timed out'); app.exit(1); }, 58000);
+  setTimeout(() => { console.log("FAIL timed out"); app.exit(1); }, 85000);
   await wait(1500);
   const w = BrowserWindow.getAllWindows()[0].webContents;
   w.on('console-message', (e) => { if (e.level === 'error' || e.level === 'warning') fail(e.message); });
@@ -52,6 +52,17 @@ app.whenReady().then(async () => {
   await js(button('Changes')); await wait(300); await shot('changes'); await js(button('Notes')); await js("[...document.querySelectorAll('.totals')][0].click()"); await shot('accounts');
   const places = await js("return [...document.querySelectorAll('.acct')].map(a=>a.querySelector('.place span:not(.grip)')?.textContent||'off').join()+' '+[...document.querySelectorAll('.line-up small')].map(x=>x.textContent).join()"); if (places !== 'off,1,2 Off,1,2') fail(`account numbers: ${places}`);
   const covered = await js("return [0,5,38,50,82,97,100].filter(u=>{const d=disc(u,102,'claude');document.body.append(d);const p=d.querySelector('.left');let on=0,all=0;for(let x=0;x<100;x++)for(let y=0;y<100;y++){if(Math.hypot(x+.5-50,y+.5-50)>50)continue;all++;const q=d.createSVGPoint();q.x=x+.5;q.y=y+.5;if(p.isPointInFill(q))on++;}d.remove();return Math.abs(100-on/all*100-u)>1;}).join()"); if (covered) fail(`meters drawn wrong at ${covered}`);
+  await js("view='chat';draw(true)"); const fast = () => js("const b=[...document.querySelectorAll('.chips button')].find(x=>x.textContent.startsWith('Fast'));return [b.textContent,b.getAttribute('aria-pressed'),!!S.threads[0].fast].join()");
+  await js("[...document.querySelectorAll('.chips button')].find(x=>x.textContent.startsWith('Fast')).click()"); await wait(300); if (await fast() !== 'Fast on,true,true') fail(`fast on: ${await fast()}`); await shot('fast');
+  await js("[...document.querySelectorAll('.chips button')].find(x=>x.textContent.startsWith('Fast')).click()"); await wait(300); if (await fast() !== 'Fast off,false,false') fail(`fast off: ${await fast()}`);
+  await js("view='accounts';draw(true)");
+  const inLine = () => js("return S.accounts.map(a=>a.id).join()"); const was = await inLine(); await js("document.querySelectorAll('.acct')[2].querySelector('[title=\"Move up\"]').click()"); await wait(300); if (await inLine() !== 'c1,c2,g1') fail(`move up: ${await inLine()}`);
+  await js("document.querySelectorAll('.acct')[1].querySelector('[title=\"Move down\"]').click()"); await wait(300); if (await inLine() !== was) fail(`move down: ${await inLine()}`);
+  for (const [v, want] of [['Replies only', 'none,0,0'], ['Every step', 'shown,1,0'], ['Everything', 'shown,1,1'], ['Folded steps', 'shown,0,0']]) {
+    await js("view='chat';draw(true)"); await js(button('Detail')); await js(`[...document.querySelectorAll('#pop button')].find(b=>b.textContent.includes('${v}')).click()`); await wait(400); await shot(`detail-${v.split(' ')[0]}`);
+    const got = await js("const g=document.querySelector('.steps');return [getComputedStyle(g).display==='none'?'none':'shown',+g.classList.contains('open'),+g.querySelector('details').open].join()"); if (got !== want) fail(`detail ${v}: ${got}`);
+  }
+  await js("view='accounts';draw(true)");
   await js(button('Add Claude account')); await wait(1200); await shot('signin');
   await js(button('Cancel')); await wait(700); if (await js('return S.accounts.length') !== 3) fail('cancelled sign-in left an account behind');
   await js(button('Add local models')); await js(button('Another address')); await wait(300); await shot('local-address');

@@ -9,14 +9,16 @@ const { EventEmitter } = require('events');
 const { newId } = require('./store');
 const { ClaudeSession, isAgent } = require('./claude');
 const { CodexSession } = require('./codex');
-const { route, describeModel, modelKey, isLocal } = require('./router');
+const { route, modelFor, describeModel, modelKey, isLocal } = require('./router');
 const { explain } = require('./local');
-const { mergeClaudeLive } = require('./usage');
-const { buildPrompt, CONTINUE_SAME } = require('./handoff');
+const { mergeClaudeLive, blockedBy, usedNow, planSize } = require('./usage');
+const { reachable } = require('./network');
+const { buildPrompt, CONTINUE_SAME, CONTINUE_DROPPED } = require('./handoff');
 const { prepareDir, instructionFiles, memoryIndex } = require('./tools');
 const media = require('./media');
 
 const IDLE_MS = 10 * 60 * 1000;
+const MAX_DROPS = 5; // failures in a row with the provider in reach before a dropped connection counts as an error
 const IMAGE = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' };
 const LOST = /no conversation found|thread not found|no rollout found|signature|conversation .*not found/i;
 // Characters of catch-up record that fit beside the tool's own instructions.
@@ -28,6 +30,9 @@ class Engine extends EventEmitter {
   constructor(store, accounts, { nodeBin = process.execPath } = {}) {
     super();
     Object.assign(this, { store, accounts, nodeBin });
+    this.reachable = reachable;
+    this.recheck = 3000; // ms between looks while the connection is down
+    this.longest = 5 * 60 * 1000; // then try anyway, in case only a proxy can reach the provider
     this.sessions = new Map(); // chat id -> { session, sig, accountId, timer }
     this.running = new Map(); // chat id -> { stop, sessions:Set, queue:[], status }
     this.asks = new Map(); // ask id -> { threadId, ask, answer }
@@ -88,7 +93,16 @@ class Engine extends EventEmitter {
     if (memory) out.push(`Notes Claude Code has saved about this project, in ${path.dirname(memory)} (open a file there when its line looks relevant; the notes may be out of date):\n${fs.readFileSync(memory, 'utf8').slice(0, account.provider === 'local' ? 2500 : 8000)}`);
     if (project.notes && project.notes.trim()) out.push(`Project notes from the user, shared with every assistant on this project:\n${project.notes.trim()}`);
     if (account.provider === 'local' && this.store.data.settings.webSearch) out.push('You can search the web with mcp__web__search and open a result with mcp__web__read. Do that instead of guessing about recent or uncertain things, and name the pages you used.');
-    if (helpers) out.push(`You lead a small team. Use the delegate_tasks tool to hand independent, well-defined parts of bigger jobs to helper models (default helper: ${helpers.id}). Do small things yourself. Review what helpers return before you build on it.`);
+    if (helpers && helpers.id) out.push(`You lead a small team. Use the delegate_tasks tool to hand independent, well-defined parts of bigger jobs to agents (default model: ${helpers.id}). Do small things yourself. Review what agents return before you build on it.`);
+    if (helpers) out.push('The delegate_tasks tool runs agents on other models, including other companies\' models. When the user asks for an agent on a model by name, such as Opus, Luna or Astra, use delegate_tasks with that model, not an agent tool of your own. If several versions fit the name, take the first one listed. If none does, say so instead of picking another.');
+    if (helpers && helpers.fast) out.push(`Fast mode is on: the user wants jobs finished sooner by running parts at the same time.
+- When a job splits into parts that do not need each other's results, hand them all out in ONE delegate_tasks call, up to 12 tasks, so they run together. Use delegate_tasks for this, not an agent tool of your own.
+- Get them started quickly: look only as much as you need to split well, and do not work out the solutions yourself. Put what the parts have in common, such as names, formats, interfaces and the user's requirements, in shared, once. Agents cannot see each other or this chat.
+- Leave the model out for ordinary parts: a small, quick model does them.${helpers.strong ? ` It gets stuck on hard ones, such as parsers, tricky algorithms or subtle bugs, so set model to ${helpers.strong} for those.` : ''} If the user named a model, use that one.
+- Put the parts that will take longest first in the list, because they start first.
+- Give every task its own files, never the same file twice, and set can_edit when it should change them. Keep each task narrow and exact, usually one to four sentences. Group very small parts, so that each agent has a worthwhile piece.
+- Do not redo what you handed out. When the reports are back, look over the changes, fix what does not fit together, and run the project's checks once.
+- When a job is small, or each step needs the one before it, do it yourself without agents. Splitting would only slow it down.`);
     return out.join('\n\n');
   }
   // Tool servers prove which chat they belong to with this.
@@ -108,15 +122,50 @@ class Engine extends EventEmitter {
     if (thread.mode === 'plan' && ['click', 'type', 'press'].includes(action)) throw new Error('This chat only plans for now, so pages can be opened and read but not used.');
     return this.browser.act(threadId, action, args || {});
   }
+  // What a chat may hand work to: null when off. Unless the user chose otherwise it is on, so any chat can be
+  // told to use a model by name. A chat on a local model may be meant to stay on this Mac, so there it is not.
+  team(thread, account) {
+    const h = thread.helpers;
+    if (h && h.off) return null;
+    if (!h && account.provider === 'local') return null;
+    if (!thread.fast) return h || {};
+    // The hard parts go to the model the chat itself uses.
+    const id = modelFor(account, thread, this.store.data.settings); const list = this.store.data.models[modelKey(account)] || [];
+    const own = list.find((m) => m.id === id) || list.find((m) => m.isDefault) || list[0];
+    return { ...h, fast: true, strong: account.provider !== 'local' && own ? own.id : null };
+  }
+  // Fast mode: small models do the pieces, on the account with the most usage left. Null when there is none.
+  quick(thread, tried = new Set()) {
+    const d = this.store.data; const found = [];
+    for (const account of d.accounts) {
+      if (!account.enabled || !account.signedIn || account.provider === 'local' || tried.has(account.id) || (account.askFirst && account.id !== thread.lastAccountId)) continue;
+      const key = modelKey(account); const m = (d.models[key] || []).find((x) => !x.older && /haiku|luna/i.test(`${x.id} ${x.name}`));
+      if (!m || blockedBy(d.usage[account.id], d.blocks[account.id], describeModel(d.models, key, m.id), d.settings.threshold)) continue;
+      found.push({ account, model: m.id, left: planSize(account, d.usage[account.id]) * (100 - this.used(account)) });
+    }
+    return found.sort((a, b) => b.left - a.left)[0] || null;
+  }
+  used(account) { const u = this.store.data.usage[account.id]; return Math.max(0, ...((u && u.windows) || []).filter((w) => !w.scope).map((w) => usedNow(w))); }
+  // How many agents run at once: more in Fast mode, unless that would run an account dry.
+  atOnce(thread) {
+    if (!thread.fast) return 3;
+    const h = thread.helpers; if (h && isLocal(h.provider)) return 3;
+    const pick = h && h.id ? this.route({ model: h, startWith: 'auto' }, new Set()).pick : this.quick(thread);
+    return pick && this.used(pick.account) >= 80 ? 2 : 6;
+  }
+  agentModels(thread) {
+    const chosen = (thread.helpers || {}).provider;
+    // A local account set to "ask first" is only offered when the user picked it for agents.
+    const offered = ([key]) => this.store.data.accounts.some((a) => modelKey(a) === key && a.enabled && a.signedIn && (!isLocal(key) || key === chosen || !a.askFirst));
+    return Object.entries(this.store.data.models).filter(offered).flatMap(([, l]) => l).map((m) => ({ id: m.id, name: m.name }));
+  }
+  maxTasks(thread) { return thread.fast ? 12 : 6; }
   helperTool(threadId) {
     const token = this.token(threadId);
-    const chosen = (this.store.thread(threadId).helpers || {}).provider;
-    // A local account set to "ask first" is only offered when the user picked it for helpers.
-    const offered = ([key]) => !isLocal(key) || key === chosen || this.store.data.accounts.some((a) => modelKey(a) === key && a.enabled && a.signedIn && !a.askFirst);
-    const models = Object.entries(this.store.data.models).filter(offered).flatMap(([, l]) => l).map((m) => ({ id: m.id, name: m.name }));
+    const models = this.agentModels(this.store.thread(threadId));
     return {
       command: this.nodeBin, args: [path.join(__dirname, 'helper-server.js').replace('app.asar', 'app.asar.unpacked')],
-      env: { ELECTRON_RUN_AS_NODE: '1', DUO_SOCKET: this.socket, DUO_TOKEN: token, DUO_MODELS: JSON.stringify(models) },
+      env: { ELECTRON_RUN_AS_NODE: '1', DUO_SOCKET: this.socket, DUO_TOKEN: token, DUO_MODELS: JSON.stringify(models), DUO_MAX_TASKS: String(this.maxTasks(this.store.thread(threadId))) },
     };
   }
   // Gives local models a web search of their own. Returns null when it is off or not needed.
@@ -150,6 +199,24 @@ class Engine extends EventEmitter {
       run.cancelAsk = () => ok(false);
       this.ask(threadId, { type: 'switch', text: what || `${names.join(' and ')} ${names.length > 1 ? 'are' : 'is'} out of usage.`, to: account.name, model: this.modelName(account, model), note, other: r.next ? r.next.account.name : null }, (a) => ok(a.decision !== 'deny'));
     });
+  }
+
+  // The connection dropped: wait until the provider can be reached. Says whether it was, or null when stopped.
+  async reconnect(threadId, run, account, ended = () => false) {
+    const began = Date.now(); const halt = () => run.stopped || ended();
+    this.status(threadId, `No connection to ${account.provider === 'codex' ? 'ChatGPT' : 'Claude'}. This chat carries on when it’s back.`);
+    let back = false;
+    while (!halt() && !back && Date.now() - began < this.longest) {
+      await new Promise((ok) => {
+        const end = () => { clearTimeout(t); run.wake.delete(end); ok(); };
+        const t = setTimeout(end, this.recheck);
+        run.wake.add(end);
+      });
+      if (!halt()) back = await this.reachable(account.provider);
+    }
+    if (halt()) return null;
+    this.status(threadId, 'Reconnecting…');
+    return back;
   }
 
   // A local model has to be loaded first. Which model "the default" means is settled here too.
@@ -356,7 +423,7 @@ class Engine extends EventEmitter {
   sendNow(threadId) { const run = this.running.get(threadId); if (run && run.queue.length) { run.now = true; this.stop(threadId); } }
 
   begin(threadId, status) {
-    const run = { queue: [], sessions: new Set(), stopped: false, status };
+    const run = { queue: [], sessions: new Set(), wake: new Set(), stopped: false, status };
     this.running.set(threadId, run); this.emit('state');
     return run;
   }
@@ -392,7 +459,7 @@ class Engine extends EventEmitter {
     const { settings } = this.store.data;
     const tried = new Set();
     const reset = new Set();
-    let continuing = false; let declined = null; let what = '';
+    let continuing = false; let dropped = false; let drops = 0; let declined = null; let what = '';
     await this.accounts.checkLocal();
 
     while (!run.stopped) {
@@ -417,8 +484,8 @@ class Engine extends EventEmitter {
 
       const key = this.legKey(account);
       const leg = thread.legs[key];
-      const helpers = thread.helpers || null;
-      const sig = JSON.stringify([account.id, project.path, model, thread.effort, thread.mode, helpers, project.notes, account.provider === 'local' && settings.webSearch, settings.browser, this.stamp(account)]);
+      const helpers = this.team(thread, account); const offer = helpers ? this.agentModels(thread).map((m) => m.id) : null;
+      const sig = JSON.stringify([account.id, project.path, model, thread.effort, thread.mode, helpers, offer, project.notes, account.provider === 'local' && settings.webSearch, settings.browser, this.stamp(account)]);
       let live = this.sessions.get(id);
       if (live && (live.sig !== sig || live.session.closed)) { this.closeSession(id); live = null; }
       if (!live) {
@@ -436,8 +503,8 @@ class Engine extends EventEmitter {
       const missed = entries.slice(leg ? leg.synced : 0, upTo).filter((e) => REAL.has(e.type));
       let prompt = this.withFiles(text, files);
       if (voice) prompt += SPOKEN;
-      if (missed.length) prompt = buildPrompt({ missed, text: prompt, continuing, budget: roomFor(live.local) });
-      else if (continuing) prompt = CONTINUE_SAME;
+      if (missed.length) prompt = buildPrompt({ missed, text: prompt, continuing, dropped, budget: roomFor(live.local) });
+      else if (continuing) prompt = dropped ? CONTINUE_DROPPED : CONTINUE_SAME;
       const needsImages = !continuing || missed.includes(userEntry);
 
       const before = entries.length;
@@ -447,7 +514,9 @@ class Engine extends EventEmitter {
       run.sessions.delete(session);
       sink.end();
       const worked = entries.length > before;
-      if (session.sessionId && (res.status !== 'error' || worked)) thread.legs[key] = { id: session.sessionId, synced: entries.length };
+      // Claude Code saves the request before sending it, so a dropped one is already in its conversation.
+      const kept = res.offline && account.provider === 'claude';
+      if (session.sessionId && (res.status !== 'error' || worked || kept)) thread.legs[key] = { id: session.sessionId, synced: entries.length };
       this.rest(id, live);
       if (run.stopped || res.status === 'interrupted') { this.push(id, { type: 'notice', text: 'Stopped.' }); return; }
       if (res.status === 'ok') { this.accounts.check(account.id); return; }
@@ -456,6 +525,14 @@ class Engine extends EventEmitter {
         this.closeSession(id);
         // The saved conversation could not be reopened: rebuild it from Duo's own record, once.
         if (leg && !worked && LOST.test(res.message) && !reset.has(key)) { reset.add(key); delete thread.legs[key]; continue; }
+        if (worked) drops = 0;
+        if (res.offline && drops < MAX_DROPS) {
+          const back = await this.reconnect(id, run, account);
+          if (back === null) break;
+          if (back) drops += 1;
+          continuing = true; dropped = true;
+          continue;
+        }
         this.push(id, { type: 'error', text: account.provider === 'local' ? explain(account, res.message) : res.message });
         return;
       }
@@ -466,8 +543,9 @@ class Engine extends EventEmitter {
       what = res.status === 'auth' ? `${account.name} needs you to sign in again.` : `${account.name} ran out of usage.`;
       if (settings.switchMode === 'off') { this.push(id, { type: 'error', text: `${what} Switching is off, so this chat stopped here.` }); return; }
       if (res.status === 'auth') this.push(id, { type: 'notice', text: what });
-      continuing = true;
+      continuing = true; dropped = false;
     }
+    this.push(id, { type: 'notice', text: 'Stopped.' });
   }
 
   // Changes when the user edits their instructions, so an open chat reads them again.
@@ -482,6 +560,7 @@ class Engine extends EventEmitter {
     if (!run) return;
     run.stopped = true;
     if (run.cancelAsk) run.cancelAsk();
+    for (const f of run.wake || []) f();
     for (const s of run.sessions) s.interrupt();
   }
   closeSession(threadId) {
@@ -515,7 +594,7 @@ class Engine extends EventEmitter {
           const m = JSON.parse(raw);
           const threadId = this.tokens.get(m.token);
           if (!threadId) throw new Error('Not allowed.');
-          out = m.browser ? { content: await this.browse(threadId, String(m.browser), m.args) } : { text: await this.delegate(threadId, m.tasks) };
+          out = m.browser ? { content: await this.browse(threadId, String(m.browser), m.args) } : { text: await this.delegate(threadId, m.tasks, m.shared) };
         } catch (e) { out = { error: e.message }; }
         c.end(JSON.stringify(out));
       });
@@ -523,50 +602,56 @@ class Engine extends EventEmitter {
     this.net.on('error', (e) => this.emit('problem', e.message));
     this.net.listen(this.socket, () => fs.chmodSync(this.socket, 0o600));
   }
-  async delegate(threadId, tasks) {
+  async delegate(threadId, tasks, shared) {
     const run = this.running.get(threadId);
     const thread = this.store.thread(threadId);
-    if (!run || run.stopped || !thread || !thread.helpers) throw new Error('Helpers are not available right now.');
-    if (!Array.isArray(tasks) || !tasks.length || tasks.length > 6) throw new Error('Give between 1 and 6 tasks.');
+    if (!run || run.stopped || !thread || (thread.helpers && thread.helpers.off)) throw new Error('Agents are not available right now.');
+    if (!Array.isArray(tasks) || !tasks.length || tasks.length > this.maxTasks(thread)) throw new Error(`Give between 1 and ${this.maxTasks(thread)} tasks.`);
     for (const t of tasks) if (!t || typeof t.task !== 'string' || !t.task.trim()) throw new Error('Every task needs instructions.');
     const results = new Array(tasks.length);
     let n = 0;
     const worker = async () => {
       while (n < tasks.length) {
         const i = n; n += 1;
-        try { results[i] = await this.helper(thread, run, tasks[i]); } catch (e) { results[i] = `This helper failed: ${e.message}`; }
+        try { results[i] = await this.helper(thread, run, typeof shared === 'string' && shared.trim() ? { ...tasks[i], task: `${shared.trim()}\n\nYour task: ${tasks[i].task}` } : tasks[i]); } catch (e) { results[i] = `This agent failed: ${e.message}`; }
       }
     };
-    await Promise.all([worker(), worker(), worker()]); // three at a time
+    await Promise.all(Array.from({ length: this.atOnce(thread) }, worker));
     return tasks.map((t, i) => `## ${t.title || `Task ${i + 1}`}\n${results[i]}`).join('\n\n');
   }
   async helper(thread, run, t) {
     const d = this.store.data;
     const project = this.store.project(thread.projectId);
-    let model = thread.helpers;
-    if (t.model) for (const [provider, list] of Object.entries(d.models)) if (list.some((m) => m.id === t.model)) model = { provider, id: t.model };
+    // The model asked for, else the user's choice for agents, else the same one the chat is using.
+    const lead = this.store.account(thread.lastAccountId); const quick = !!thread.fast && !t.model && !(thread.helpers && thread.helpers.id); const small = quick && this.quick(thread);
+    let model = small ? { provider: modelKey(small.account), id: small.model } : thread.helpers || (lead && { provider: modelKey(lead), id: modelFor(lead, thread, d.settings) });
+    if (t.model) {
+      const known = d.accounts.some((a) => a.enabled && a.signedIn && (d.models[modelKey(a)] || []).some((m) => m.id === t.model));
+      if (!known) throw new Error(`${t.model} is not available. Choose one of: ${this.agentModels(thread).map((m) => m.id).join(', ')}.`);
+      for (const [provider, list] of Object.entries(d.models)) if (list.some((m) => m.id === t.model)) model = { provider, id: t.model };
+    }
     const canEdit = !!t.can_edit && thread.mode !== 'plan';
     // A helper never gets more freedom than the chat it belongs to.
     const mode = canEdit ? thread.mode : 'ask';
-    const task = `${t.task}\n\n${canEdit ? 'Other helpers may be working in this folder: change only the files this task is about.' : 'Do not change any files. Report your findings in writing.'} Finish with a short written report.`;
+    const task = `${t.task}\n\n${canEdit ? 'Other agents may be working in this folder: change only the files this task is about.' : 'Do not change any files. Report your findings in writing.'} Finish with a short written report.`;
     const card = this.push(thread.id, { type: 'helper', title: t.title || 'Task', task: t.task, model: '', account: '', provider: model.provider, status: 'running', steps: [], text: '' });
     let current = null; let ended = false;
-    this.track(thread.id, card, () => { ended = true; if (current) current.interrupt(); });
-    try { return await this.work(thread, run, t, { model, canEdit, mode, task, card, open: (s) => { current = s; }, ended: () => ended }); } finally { card.ended = Date.now(); this.touch(thread.id, card); this.emit('state'); }
+    this.track(thread.id, card, () => { ended = true; for (const f of run.wake || []) f(); if (current) current.interrupt(); });
+    try { return await this.work(thread, run, t, { quick, model, canEdit, mode, task, card, open: (s) => { current = s; }, ended: () => ended }); } finally { card.ended = Date.now(); this.touch(thread.id, card); this.emit('state'); }
   }
-  async work(thread, run, t, { model, canEdit, mode, task, card, open, ended }) {
+  async work(thread, run, t, { quick, model, canEdit, mode, task, card, open, ended }) {
     const d = this.store.data; const project = this.store.project(thread.projectId); const pseudo = { model, startWith: 'auto' };
     const record = [{ type: 'user', text: task }];
     // Helpers cannot stop to ask, so they leave "ask first" accounts alone unless already agreed to.
     const agreed = (a) => !a.askFirst || a.id === thread.lastAccountId || (a.provider === 'local' && modelKey(a) === (thread.helpers || {}).provider); // picked by the user, not by the lead assistant
     const tried = new Set(d.accounts.filter((a) => !agreed(a)).map((a) => a.id));
-    let again = false;
+    let again = false; let dropped = false; let drops = 0;
     for (;;) {
-      const r = this.route(pseudo, tried);
+      const small = quick && this.quick(thread, tried); const r = small ? { pick: small } : this.route(pseudo, tried);
       const halt = run.stopped || ended();
       if (halt || !r.pick) {
         card.status = halt ? 'stopped' : 'error'; const held = !halt && isLocal(model.provider) && d.accounts.find((a) => modelKey(a) === model.provider && a.signedIn && !agreed(a));
-        card.text = halt ? 'Stopped by the user.' : held ? `${held.name} is set to ask you first, so a helper cannot use it by itself. Choose it under Helpers to allow it.` : this.whyNone(r);
+        card.text = halt ? 'Stopped by the user.' : held ? `${held.name} is set to ask you first, so an agent cannot use it by itself. Choose it under Agents to allow it.` : this.whyNone(r);
         this.touch(thread.id, card);
         return card.text;
       }
@@ -577,7 +662,7 @@ class Engine extends EventEmitter {
       if (run.stopped || ended()) { if (local) local.done(); continue; } // stopped while the model was loading
       const session = this.open({ account, project, env: local && local.env, model: local ? local.id : m, effort: 'default', mode, threadId: thread.id });
       session.on('error', () => {});
-      const steps = new Map();
+      const steps = new Map(); const had = record.length;
       const sink = (e) => {
         if (e.kind === 'text') { card.text = e.text; record.push({ type: 'assistant', text: e.text }); } else if (e.kind === 'tool-start') {
           const s = { type: 'tool', name: e.name, title: e.title.replace(`${project.path}/`, ''), status: 'running', paths: e.paths || [] };
@@ -589,7 +674,7 @@ class Engine extends EventEmitter {
         this.touch(thread.id, card);
       };
       run.sessions.add(session); open(session);
-      const res = await this.drive({ session, accountId: account.id, threadId: thread.id, sink, text: again ? buildPrompt({ missed: record, continuing: true, budget: roomFor(local) }) : task, images: [], label: `Helper: ${card.title}` });
+      const res = await this.drive({ session, accountId: account.id, threadId: thread.id, sink, text: again ? buildPrompt({ missed: record, continuing: true, dropped, budget: roomFor(local) }) : task, images: [], label: `Agent: ${card.title}` });
       run.sessions.delete(session);
       session.close();
       if (local) local.done();
@@ -597,12 +682,17 @@ class Engine extends EventEmitter {
       if (account.provider !== 'local' && (res.status === 'limit' || res.status === 'auth')) {
         tried.add(account.id);
         if (res.status === 'auth') { account.signedIn = false; account.problem = 'Signed out'; this.state(); } else this.markLimit(account, m, res);
-        if (d.settings.switchMode !== 'off') { again = true; continue; }
+        if (d.settings.switchMode !== 'off') { again = true; dropped = false; continue; }
+      } else if (res.offline && (drops = record.length > had ? 0 : drops) < MAX_DROPS) {
+        if (await this.reconnect(thread.id, run, account, ended)) drops += 1;
+        again = true; dropped = true; continue;
       } else if (res.status === 'ok') this.accounts.check(account.id);
       card.status = res.status === 'ok' ? 'ok' : res.status === 'interrupted' ? 'stopped' : 'error';
       if (res.status !== 'ok') card.text = [card.text, (account.provider === 'local' && res.message ? explain(account, res.message) : res.message) || 'Stopped.'].filter(Boolean).join('\n\n');
       this.touch(thread.id, card);
-      return card.text || 'Finished without a written report.';
+      const said = card.text || 'Finished without a written report.';
+      const asked = t.model && !(modelKey(account) === model.provider && m === model.id);
+      return asked ? `(${t.model} was not available, so ${card.model} did this instead. Tell the user.)\n\n${said}` : said;
     }
   }
 

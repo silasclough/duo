@@ -15,6 +15,7 @@ rl.createInterface({ input: process.stdin }).on('line', async (l) => {
   else if (method === 'thread/start' || method === 'thread/resume') { const t = p.threadId || `th${process.pid}-${(n += 1)}`; conf[t] = p; log({ method, p }); ok({ thread: { id: t } }); }
   else if (method === 'turn/start') {
     const t = p.threadId; const text = p.input.map((i) => i.text || i.type).join('|'); log({ prompt: text }); ok({ turn: { id: 'T' } }); note('turn/started', { threadId: t, turn: { id: 'T' } });
+    if (c.drop) return note('turn/completed', { threadId: t, turn: { id: 'T', status: 'failed', error: { message: 'stream disconnected', codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: null } } } } });
     if (c.limit) return note('turn/completed', { threadId: t, turn: { id: 'T', status: 'failed', error: { message: "You've hit your usage limit.", codexErrorInfo: 'usageLimitExceeded' } } });
     let extra = '';
     const tool = conf[t].config && conf[t].config.mcp_servers.duo;

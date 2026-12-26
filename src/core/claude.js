@@ -6,6 +6,7 @@ const readline = require('readline');
 const { findTool, accountEnv, userClaudeSettings } = require('./tools');
 const { fromClaude, toMs } = require('./usage');
 const { imagesOf } = require('./media');
+const { DROPPED } = require('./network');
 const { BROWSER } = require('./names');
 
 const MODES = { ask: 'default', edits: 'acceptEdits', plan: 'plan', full: 'bypassPermissions' };
@@ -109,6 +110,10 @@ async function inspect(account, cwd) {
 
 const LIMIT_TEXT = /(usage|session|weekly|5-hour|opus|sonnet|fable|extra usage|credit)[^.\n]{0,40}(limit|exhausted|balance)|limit reached|out of (extra )?usage|hit your[^.\n]{0,40}limit/i;
 
+// Why a request is being sent again. No status means no answer came back at all.
+const RETRY = { 429: 'Claude is limiting requests', 529: 'Claude is busy' };
+const retryReason = (m) => (m.error_status === null ? 'No connection to Claude' : RETRY[m.error_status] || 'Claude had a problem');
+
 class ClaudeSession extends EventEmitter {
   constructor({ account, cwd, model, effort, mode, resume, notes, tool, web, browser, env }) {
     super();
@@ -143,7 +148,7 @@ class ClaudeSession extends EventEmitter {
   get closed() { return this.p.closed; }
 
   send(text, images = []) {
-    this.busy = true; this.fail = null; this.stopping = false;
+    this.busy = true; this.fail = null; this.stopping = false; this.down = false;
     const content = [...images.map((i) => ({ type: 'image', source: { type: 'base64', media_type: i.mime, data: i.data } })), { type: 'text', text }];
     this.p.write({ type: 'user', message: { role: 'user', content }, parent_tool_use_id: null, session_id: this.sessionId || '' });
   }
@@ -165,13 +170,13 @@ class ClaudeSession extends EventEmitter {
     }
     if (m.type === 'system' && m.subtype === 'init') { this.sessionId = m.session_id; ev({ kind: 'session', id: m.session_id }); return; }
     if (m.type === 'system' && m.subtype === 'compact_boundary') { ev({ kind: 'notice', text: 'Older messages were summarized to make room.' }); return; }
-    if (m.type === 'system' && m.subtype === 'api_retry') { ev({ kind: 'status', text: `${this.local ? 'The server had a problem' : 'Claude is busy'}. Trying again (${m.attempt} of ${m.max_retries})…` }); return; }
+    if (m.type === 'system' && m.subtype === 'api_retry') { this.down = m.error_status === null; ev({ kind: 'status', text: `${this.local ? 'The server had a problem' : retryReason(m)}. Trying again (${m.attempt} of ${m.max_retries})…` }); return; }
     if (m.type === 'rate_limit_event') { this.rate = m.rate_limit_info; ev({ kind: 'usage', info: m.rate_limit_info }); return; }
     if (m.type === 'control_cancel_request') { this.asks.delete(m.request_id); ev({ kind: 'ask-gone', reqId: m.request_id }); return; }
     if (m.type === 'control_request') { this.ask(m); return; }
     if (m.type === 'stream_event') {
       const e = m.event;
-      if (e.type === 'message_start') this.cur = e.message.id;
+      if (e.type === 'message_start') { this.cur = e.message.id; this.down = false; }
       if (e.type === 'content_block_delta') {
         const id = `${this.cur}:${e.index}`;
         if (e.delta.type === 'text_delta') ev({ kind: 'delta', id, text: e.delta.text });
@@ -207,7 +212,7 @@ class ClaudeSession extends EventEmitter {
         const kind = (this.rate && this.rate.rateLimitType) || '';
         const scope = kind.includes('opus') ? 'opus' : kind.includes('sonnet') ? 'sonnet' : kind === 'seven_day_overage_included' || (this.rate && this.rate.errorCode === 'credits_required') ? 'model' : null;
         this.finish({ status: 'limit', message: text, until: rejected ? toMs(this.rate.resetsAt) : null, scope });
-      } else this.finish({ status: 'error', message: text });
+      } else this.finish({ status: 'error', message: text, offline: !this.local && !/^API Error: \d{3}\b/.test(text) && (this.down || (!!this.fail && DROPPED.test(text))) });
     }
   }
 

@@ -1,0 +1,6 @@
+/* Phone remote, on the settings page */
+.phone .pairing{display:flex;gap:26px;align-items:center;background:var(--tile);border-radius:28px;padding:22px 26px 22px 22px;margin:14px 0}
+.phone .code{width:220px;height:220px;flex:none;background:#fff;fill:#171614;border-radius:10px}
+.phone .pairing p{margin:0 0 10px}.phone .pairing ol{margin:0 0 14px;padding-left:1.2em}.phone .pairing li{margin:.3em 0}
+.phone .trouble{background:var(--del);padding:12px 16px;margin:12px 0}
+.phone { margin-top: 44px; }
