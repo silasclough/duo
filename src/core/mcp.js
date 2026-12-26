@@ -1,8 +1,9 @@
 'use strict';
 // The smallest MCP server that works: lists its tools and runs them, one JSON message per line.
+const net = require('net');
 const readline = require('readline');
 
-// tools: [{ name, description, inputSchema, run(args) -> text }]
+// tools: [{ name, description, inputSchema, run(args) -> text, or a list of MCP content }]
 function serve(name, tools) {
   const reply = (o) => process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...o })}\n`);
   // Always loaded: smaller models do not think of looking for a tool they were not shown.
@@ -18,9 +19,21 @@ function serve(name, tools) {
       const t = tools.find((x) => x.name === m.params.name);
       try {
         if (!t) throw new Error('There is no such tool.');
-        reply({ id: m.id, result: { content: [{ type: 'text', text: await t.run(m.params.arguments || {}) }] } });
+        const r = await t.run(m.params.arguments || {});
+        reply({ id: m.id, result: { content: Array.isArray(r) ? r : [{ type: 'text', text: r }] } });
       } catch (e) { reply({ id: m.id, result: { isError: true, content: [{ type: 'text', text: e.message }] } }); }
     } else reply({ id: m.id, error: { code: -32601, message: 'Not supported' } });
   }).on('close', () => process.exit(0));
 }
-module.exports = { serve };
+// Asks the running app to do something for the chat this server belongs to.
+function duo(message) {
+  return new Promise((ok, no) => {
+    const s = net.connect(process.env.DUO_SOCKET, () => s.write(`${JSON.stringify({ token: process.env.DUO_TOKEN, ...message })}\n`));
+    let buf = '';
+    s.setEncoding('utf8');
+    s.on('data', (d) => { buf += d; });
+    s.on('end', () => { try { const r = JSON.parse(buf); if (r.error) no(new Error(r.error)); else ok(r.content || r.text); } catch { no(new Error('Duo closed the connection.')); } });
+    s.on('error', no);
+  });
+}
+module.exports = { serve, duo };

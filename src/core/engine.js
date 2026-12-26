@@ -91,9 +91,25 @@ class Engine extends EventEmitter {
     if (helpers) out.push(`You lead a small team. Use the delegate_tasks tool to hand independent, well-defined parts of bigger jobs to helper models (default helper: ${helpers.id}). Do small things yourself. Review what helpers return before you build on it.`);
     return out.join('\n\n');
   }
-  helperTool(threadId) {
+  // Tool servers prove which chat they belong to with this.
+  token(threadId) {
     let token = [...this.tokens].find(([, t]) => t === threadId)?.[0];
     if (!token) { token = crypto.randomBytes(24).toString('hex'); this.tokens.set(token, threadId); }
+    return token;
+  }
+  // The chat's own page in Duo's browser. `this.browser` is set by the app; there is none in tests without a window.
+  browserTool(threadId, account) {
+    if (!this.browser || !this.store.data.settings.browser) return null;
+    return { command: this.nodeBin, args: [path.join(__dirname, 'browser-server.js').replace('app.asar', 'app.asar.unpacked')], env: { ELECTRON_RUN_AS_NODE: '1', DUO_SOCKET: this.socket, DUO_TOKEN: this.token(threadId), DUO_PICTURES: account.provider === 'local' ? '0' : '1' } };
+  }
+  async browse(threadId, action, args) {
+    const thread = this.store.thread(threadId);
+    if (!this.browser || !thread || !this.store.data.settings.browser) throw new Error('The browser is turned off in Duo’s settings.');
+    if (thread.mode === 'plan' && ['click', 'type', 'press'].includes(action)) throw new Error('This chat only plans for now, so pages can be opened and read but not used.');
+    return this.browser.act(threadId, action, args || {});
+  }
+  helperTool(threadId) {
+    const token = this.token(threadId);
     const chosen = (this.store.thread(threadId).helpers || {}).provider;
     // A local account set to "ask first" is only offered when the user picked it for helpers.
     const offered = ([key]) => !isLocal(key) || key === chosen || this.store.data.accounts.some((a) => modelKey(a) === key && a.enabled && a.signedIn && !a.askFirst);
@@ -109,7 +125,7 @@ class Engine extends EventEmitter {
     const room = Math.round(Math.max(5000, Math.min(16000, (Number((env || {}).CLAUDE_CODE_MAX_CONTEXT_TOKENS) || 32000) / 5)));
     return { command: this.nodeBin, args: [path.join(__dirname, 'web-server.js').replace('app.asar', 'app.asar.unpacked')], env: { ELECTRON_RUN_AS_NODE: '1', DUO_ROOM: String(room), ...(process.env.DUO_SEARCH_URL ? { DUO_SEARCH_URL: process.env.DUO_SEARCH_URL } : {}) } };
   }
-  open({ account, project, model, effort, mode, resume, helpers, threadId, env }) {
+  open({ account, project, model, effort, mode, resume, helpers, threadId, env, lead }) {
     const list = this.store.data.models[modelKey(account)] || [];
     const m = list.find((x) => x.id === model) || list.find((x) => x.isDefault);
     // Effort names differ a little between models: step down to the nearest one this model has.
@@ -118,7 +134,7 @@ class Engine extends EventEmitter {
     prepareDir(account, { share: !!this.store.data.settings.shareSetup });
     const notes = this.notesFor(project, helpers, account);
     const tool = helpers ? this.helperTool(threadId) : null;
-    const base = { account, cwd: project.path, model, effort: level, mode, resume, notes, tool, web: this.webTool(account, env), env };
+    const base = { account, cwd: project.path, model, effort: level, mode, resume, notes, tool, web: this.webTool(account, env), browser: lead ? this.browserTool(threadId, account) : null, env };
     return account.provider !== 'codex' ? new ClaudeSession(base) : new CodexSession({ ...base, server: this.accounts.server(account) });
   }
 
@@ -402,14 +418,14 @@ class Engine extends EventEmitter {
       const key = this.legKey(account);
       const leg = thread.legs[key];
       const helpers = thread.helpers || null;
-      const sig = JSON.stringify([account.id, project.path, model, thread.effort, thread.mode, helpers, project.notes, account.provider === 'local' && settings.webSearch, this.stamp(account)]);
+      const sig = JSON.stringify([account.id, project.path, model, thread.effort, thread.mode, helpers, project.notes, account.provider === 'local' && settings.webSearch, settings.browser, this.stamp(account)]);
       let live = this.sessions.get(id);
       if (live && (live.sig !== sig || live.session.closed)) { this.closeSession(id); live = null; }
       if (!live) {
         const loading = this.loadLocal(id, account, model);
         const local = await Promise.race([loading, new Promise((ok) => { run.cancelAsk = () => ok(null); })]);
         if (run.stopped) { loading.then((l) => l && l.done(), () => {}); this.push(id, { type: 'notice', text: 'Stopped.' }); return; }
-        live = { sig, local, model, accountId: account.id, session: this.open({ account, project, env: local && local.env, model: local ? local.id : model, effort: thread.effort, mode: thread.mode, resume: leg && leg.id, helpers, threadId: id }) };
+        live = { sig, local, model, accountId: account.id, session: this.open({ account, project, env: local && local.env, model: local ? local.id : model, effort: thread.effort, mode: thread.mode, resume: leg && leg.id, helpers, threadId: id, lead: true }) };
         live.session.on('error', () => {});
         this.watch(id, live);
         this.sessions.set(id, live);
@@ -499,7 +515,7 @@ class Engine extends EventEmitter {
           const m = JSON.parse(raw);
           const threadId = this.tokens.get(m.token);
           if (!threadId) throw new Error('Not allowed.');
-          out = { text: await this.delegate(threadId, m.tasks) };
+          out = m.browser ? { content: await this.browse(threadId, String(m.browser), m.args) } : { text: await this.delegate(threadId, m.tasks) };
         } catch (e) { out = { error: e.message }; }
         c.end(JSON.stringify(out));
       });

@@ -6,17 +6,18 @@ const readline = require('readline');
 const { findTool, accountEnv, userClaudeSettings } = require('./tools');
 const { fromClaude, toMs } = require('./usage');
 const { imagesOf } = require('./media');
+const { BROWSER } = require('./names');
 
 const MODES = { ask: 'default', edits: 'acceptEdits', plan: 'plan', full: 'bypassPermissions' };
 
-const SHOWN = { mcp__web__search: 'WebSearch', mcp__web__read: 'WebFetch' }; // Duo's stand-ins for local models
+const SHOWN = { mcp__web__search: 'WebSearch', mcp__web__read: 'WebFetch', ...Object.fromEntries(Object.entries(BROWSER).map(([k, v]) => [`mcp__browser__${k}`, v])) }; // Duo's stand-ins for local models
 const isAgent = (name) => name === 'Agent' || name === 'Task';
 
 function describeTool(tool, input = {}) {
   const name = SHOWN[tool] || tool;
   const i = input;
-  const main = ['command', 'file_path', 'notebook_path', 'pattern', 'url', 'query', 'description', 'skill'].find((k) => i[k]);
-  const title = i.command || i.file_path || i.notebook_path || i.pattern || i.url || i.query || i.description || i.skill || '';
+  const main = ['command', 'file_path', 'notebook_path', 'pattern', 'url', 'query', 'description', 'skill', 'what', 'key', 'direction'].find((k) => i[k]);
+  const title = i.command || i.file_path || i.notebook_path || i.pattern || i.url || i.query || i.description || i.skill || i.what || i.key || i.direction || '';
   const paths = ['Edit', 'Write', 'NotebookEdit', 'MultiEdit'].includes(name) ? [i.file_path || i.notebook_path].filter(Boolean) : [];
   let diff = null;
   if (name === 'Edit' && i.old_string != null) {
@@ -109,15 +110,15 @@ async function inspect(account, cwd) {
 const LIMIT_TEXT = /(usage|session|weekly|5-hour|opus|sonnet|fable|extra usage|credit)[^.\n]{0,40}(limit|exhausted|balance)|limit reached|out of (extra )?usage|hit your[^.\n]{0,40}limit/i;
 
 class ClaudeSession extends EventEmitter {
-  constructor({ account, cwd, model, effort, mode, resume, notes, tool, web, env }) {
+  constructor({ account, cwd, model, effort, mode, resume, notes, tool, web, browser, env }) {
     super();
     const args = ['--include-partial-messages', '--permission-prompt-tool', 'stdio', '--permission-mode', MODES[mode] || 'default'];
     if (model) args.push('--model', model);
     if (effort && effort !== 'default') args.push('--effort', effort);
     if (resume) args.push('--resume', resume);
     if (notes) args.push('--append-system-prompt', notes);
-    const servers = { ...(tool && { duo: { type: 'stdio', ...tool, timeout: 3600000 } }), ...(web && { web: { type: 'stdio', ...web } }) };
-    const allowed = [...(tool ? ['mcp__duo__delegate_tasks'] : []), ...(web ? ['mcp__web__search', 'mcp__web__read'] : [])];
+    const servers = { ...(tool && { duo: { type: 'stdio', ...tool, timeout: 3600000 } }), ...(web && { web: { type: 'stdio', ...web } }), ...(browser && { browser: { type: 'stdio', ...browser } }) };
+    const allowed = [...(tool ? ['mcp__duo__delegate_tasks'] : []), ...(web ? ['mcp__web__search', 'mcp__web__read'] : []), ...(browser ? ['mcp__browser'] : [])];
     if (allowed.length) args.push('--mcp-config', JSON.stringify({ mcpServers: servers }), '--allowedTools', allowed.join(','));
     const settings = !account.system && userClaudeSettings();
     if (settings) args.push('--settings', settings);

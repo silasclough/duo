@@ -2,8 +2,8 @@
 /* global h, Media */
 // Steps taken one after another share a single line that says what was done. Click it to see each one.
 const Steps = (() => {
-  const KIND = { Read: 'read', 'View image': 'look', Edit: 'edit', Write: 'edit', MultiEdit: 'edit', NotebookEdit: 'edit', Bash: 'run', Command: 'run', Grep: 'search', Glob: 'search', ToolSearch: 'search', WebSearch: 'web', 'Web search': 'web', WebFetch: 'page' };
-  const SAY = { read: ['Read', 'Reading', 'file'], look: ['Viewed', 'Viewing', 'picture'], edit: ['Edited', 'Editing', 'file'], run: ['Ran', 'Running', 'command'], search: ['Searched', 'Searching', 'time'], web: ['Searched the web', 'Searching the web', 'time'], page: ['Opened', 'Opening', 'web page'], other: ['Used', 'Using', 'tool'] };
+  const KIND = { Read: 'read', 'View image': 'look', Edit: 'edit', Write: 'edit', MultiEdit: 'edit', NotebookEdit: 'edit', Bash: 'run', Command: 'run', Grep: 'search', Glob: 'search', ToolSearch: 'search', WebSearch: 'web', 'Web search': 'web', WebFetch: 'page', ...Object.fromEntries(['Open page', 'Read page', 'Click', 'Type', 'Press key', 'Scroll', 'Go back', 'Look at page'].map((n) => [n, 'browse'])) };
+  const SAY = { read: ['Read', 'Reading', 'file'], look: ['Viewed', 'Viewing', 'picture'], edit: ['Edited', 'Editing', 'file'], run: ['Ran', 'Running', 'command'], search: ['Searched', 'Searching', 'time'], web: ['Searched the web', 'Searching the web', 'time'], browse: ['Used the browser', 'Using the browser', 'time'], page: ['Opened', 'Opening', 'web page'], other: ['Used', 'Using', 'tool'] };
   const kind = (e) => KIND[e.name] || 'other'; const joins = (e) => e.type === 'tool' || e.type === 'thinking';
   function sum(list) {
     const by = new Map(); for (const e of list) { const k = kind(e); if (!by.has(k)) by.set(k, []); by.get(k).push(e); }

@@ -12,13 +12,14 @@ const files = require('./core/files');
 const { Dictation } = require('./core/dictation');
 const { Voice } = require('./core/voice');
 const { Media } = require('./core/media');
+const { Browser } = require('./browser');
 
 if (process.env.DUO_DATA) app.setPath('userData', process.env.DUO_DATA);
 if (!app.requestSingleInstanceLock()) app.quit();
 
 protocol.registerSchemesAsPrivileged([{ scheme: 'duo-media', privileges: { standard: true, secure: true, stream: true } }]);
 const media = new Media();
-let dictation; let voice; let win; let store; let accounts; let engine; let poll;
+let dictation; let voice; let browser; let win; let store; let accounts; let engine; let poll;
 const push = (m) => { if (win && !win.isDestroyed()) win.webContents.send('push', m); };
 
 const BROWSERS = [
@@ -65,7 +66,7 @@ const api = {
   // No project: the chat gets Duo's own plain folder.
   newThread(projectId, base) { const t = store.addThread(projectId || store.loose().id, base); pushState(); return t.id; },
   setFolder(id, projectId) { const t = need(store.thread(id), 'chat'); if (store.getEntries(id).length) throw new Error('This chat has already started in its folder. Start a new chat to use another one.'); t.projectId = projectId ? need(store.project(projectId), 'project').id : store.loose().id; store.save(); pushState(); },
-  async dropThread(id) { engine.stop(id); engine.closeSession(id); await trash(store.removeThread(id)); await trash(engine.mediaDir(id)); pushState(); },
+  async dropThread(id) { engine.stop(id); engine.closeSession(id); browser.close(id); await trash(store.removeThread(id)); await trash(engine.mediaDir(id)); pushState(); },
   async deleteThread(id) {
     const t = need(store.thread(id), 'chat');
     if (!await confirm(`Delete “${t.title}”?`, 'The chat record moves to the Trash. Project files are not touched.', 'Delete')) return false;
@@ -84,6 +85,10 @@ const api = {
   agents: () => [...engine.agents.values()].map(({ threadId, entry }) => ({ threadId, entry })),
   stopAgent: async (id) => { await engine.stopAgent(id); },
   answer: (id, a) => engine.answer(id, a),
+  browser(id, what, x) { need(store.thread(id), 'chat'); return browser.user(id, String(what), x); },
+  browserState: (id) => browser.state(id),
+  browserPlace: (id, box) => browser.place(id, box),
+  async clearBrowser() { if (!await confirm('Clear Duo’s browser?', 'This closes its pages and signs it out of every website. Your own browser is not affected.', 'Clear')) return false; await browser.clear(); return true; },
   setNotes(projectId, notes) { need(store.project(projectId), 'project').notes = String(notes); store.save(); },
   files: (projectId) => files.list(root(projectId)),
   readFile: (projectId, rel) => files.read(root(projectId), rel),
@@ -152,7 +157,7 @@ const api = {
   refresh: () => accounts.checkAll(),
   setSettings(s) {
     const d = store.data.settings;
-    for (const k of ['sounds', 'webSearch', 'shareSetup']) if (k in s) d[k] = !!s[k];
+    for (const k of ['sounds', 'webSearch', 'shareSetup', 'browser']) if (k in s) d[k] = !!s[k];
     if (s.look) { for (const k of Object.keys(d.look)) if (typeof s.look[k] === 'string') d.look[k] = s.look[k].slice(0, 80); applyMode(); }
     for (const k of ['switchMode', 'switchOrder', 'threshold']) if (k in s) d[k] = s[k];
     if (s.fallbackModels) Object.assign(d.fallbackModels, s.fallbackModels);
@@ -189,6 +194,7 @@ function createWindow() {
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (e) => e.preventDefault());
   win.webContents.session.setPermissionRequestHandler((_w, _p, cb) => cb(false));
+  win.on('close', () => browser.place(null, null)); // its pages outlive the window
   win.once('ready-to-show', () => { if (!process.env.DUO_SHOT) win.show(); });
   win.on('focus', () => { if (Date.now() - (createWindow.checked || 0) > 60000) { createWindow.checked = Date.now(); accounts.checkAll(); } });
   win.loadFile(path.join(__dirname, 'ui/index.html'));
@@ -200,6 +206,8 @@ app.whenReady().then(() => {
   applyMode();
   accounts = new Accounts(store);
   engine = new Engine(store, accounts);
+  browser = new Browser({ window: () => (win && !win.isDestroyed() ? win : null), push, ask: async (message, only) => (win && !win.isDestroyed() ? (await dialog.showMessageBox(win, { message, buttons: only ? ['OK'] : ['OK', 'Cancel'], cancelId: only ? 0 : 1 })).response === 0 : false) });
+  engine.browser = browser;
   dictation = new Dictation(store.root); dictation.on('event', (m) => push({ type: 'dictation', event: m }));
   voice = new Voice(store, engine, dictation); voice.on('event', (m) => push({ type: 'voice', event: m }));
   accounts.on('changed', pushState); accounts.on('login', pushState);
@@ -221,7 +229,7 @@ app.whenReady().then(() => {
     { label: 'File', submenu: [{ label: 'New Chat', accelerator: 'Cmd+N', click: send('new') }, { label: 'Open Project…', accelerator: 'Cmd+O', click: send('project') }, { type: 'separator' }, { label: 'Accounts', accelerator: 'Cmd+Shift+A', click: send('accounts') }, { role: 'close' }] },
     { role: 'editMenu' },
     { label: 'Chat', submenu: [{ label: 'Dictate', accelerator: 'Cmd+Shift+D', click: send('dictate') }, { label: 'Voice Mode', accelerator: 'Cmd+Shift+V', click: send('voice') }] },
-    { label: 'View', submenu: [{ label: 'Choose Model', accelerator: 'Cmd+Shift+M', click: send('model') }, { label: 'Show or Hide Sidebar', accelerator: 'Cmd+B', click: send('sidebar') }, { label: 'Show Side Panel', accelerator: 'Cmd+Shift+B', click: send('panel') }, { label: 'Agents', accelerator: 'Cmd+Shift+G', click: send('agents') }, { type: 'separator' }, { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { role: 'togglefullscreen' }, { role: 'toggleDevTools' }] },
+    { label: 'View', submenu: [{ label: 'Choose Model', accelerator: 'Cmd+Shift+M', click: send('model') }, { label: 'Show or Hide Sidebar', accelerator: 'Cmd+B', click: send('sidebar') }, { label: 'Show Side Panel', accelerator: 'Cmd+Shift+B', click: send('panel') }, { label: 'Agents', accelerator: 'Cmd+Shift+G', click: send('agents') }, { label: 'Browser', accelerator: 'Cmd+Shift+E', click: send('browser') }, { type: 'separator' }, { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { role: 'togglefullscreen' }, { role: 'toggleDevTools' }] },
     { role: 'windowMenu' },
   ]));
   createWindow();

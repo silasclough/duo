@@ -1,5 +1,5 @@
 'use strict';
-/* global $, h, call, S, show */
+/* global $, h, call, S, show, toast */
 // The settings page, and everything about how Duo looks: theme, colours, fonts and text size.
 const Look = (() => {
   const THEMES = [['duo', 'Duo', 'The page takes the color of whoever is answering'], ['paper', 'Warm paper', 'Soft, warm and quiet'], ['grey', 'Plain grey', 'Neutral, with little color'], ['terminal', 'Terminal', 'Fixed-width text on a near-black page'], ['night', 'Midnight', 'Deep blue'], ['contrast', 'High contrast', 'Pure black or white'], ['own', 'Your own color', 'Pick any background']];
@@ -34,6 +34,7 @@ const Look = (() => {
       setup ? [setup.files.length ? setup.files.map((f) => row(f.path.replace(/^\/Users\/[^/]+/, '~'), `Read by: ${f.who}. Last changed ${new Date(f.changed).toLocaleDateString([], { day: 'numeric', month: 'long' })}.`, h('button.line', { onclick: () => call('openSetup', f.path) }, 'Open'))) : h('p', {}, 'No CLAUDE.md or AGENTS.md was found in your home folder. Duo looks again before every chat.'),
         setup.memory.length ? row('Project notes Claude Code saved', `ChatGPT and local models get them too. Found for ${setup.memory.slice(0, 4).join(', ')}${setup.memory.length > 4 ? ` and ${setup.memory.length - 4} more` : ''}.`) : null] : h('p.dim', {}, 'Looking…'),
       row('Share them with every account', 'Off also stops new accounts from getting your skills and history.', onOff('shareSetup', 'Share instructions')),
+      h('h2', {}, 'Browser'), row('Let assistants use Duo’s browser', 'They can open, click and type in web pages without asking you each time. It has its own sign-ins, separate from your usual browser. You type passwords yourself.', onOff('browser', 'Assistants use the browser')), row('Sign-ins and history', 'Closes its pages and signs it out everywhere.', h('button.line', { onclick: async () => { if (await call('clearBrowser')) toast('Browser cleared'); } }, 'Clear…')),
       h('h2', {}, 'Local models'), row('Search the web', 'Sends the search words to Exa, a free search service. Claude and ChatGPT use their own search.', onOff('webSearch', 'Web search for local models')),
       h('h2', {}, 'Sounds'), row('Play sounds', 'When a reply is finished, and when dictation starts and stops.', onOff('sounds', 'Play sounds'))))];
   }

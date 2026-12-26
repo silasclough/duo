@@ -13,6 +13,7 @@ const DEFAULT_SETTINGS = {
   shareSetup: true,
   sounds: true, // reply finished, dictation on and off
   webSearch: true, // for local models; Claude and ChatGPT have their own
+  browser: true, // assistants may use Duo's own browser
   look: { theme: 'duo', mode: 'system', background: '#20242c', font: '', code: '', size: 'normal' },
 };
 

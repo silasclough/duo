@@ -1,7 +1,6 @@
 'use strict';
 // A tiny MCP tool server. The lead assistant calls it; it passes the tasks to Duo over a private socket.
-const net = require('net');
-const { serve } = require('./mcp');
+const { serve, duo } = require('./mcp');
 
 const models = JSON.parse(process.env.DUO_MODELS || '[]');
 const TOOL = {
@@ -27,15 +26,4 @@ const TOOL = {
   },
 };
 
-function delegate(tasks) {
-  return new Promise((ok, no) => {
-    const s = net.connect(process.env.DUO_SOCKET, () => s.write(`${JSON.stringify({ token: process.env.DUO_TOKEN, tasks })}\n`));
-    let buf = '';
-    s.setEncoding('utf8');
-    s.on('data', (d) => { buf += d; });
-    s.on('end', () => { try { const r = JSON.parse(buf); if (r.error) no(new Error(r.error)); else ok(r.text); } catch { no(new Error('Duo closed the connection.')); } });
-    s.on('error', no);
-  });
-}
-
-serve('duo', [{ ...TOOL, run: (a) => delegate(a.tasks) }]);
+serve('duo', [{ ...TOOL, run: (a) => duo({ tasks: a.tasks }) }]);
