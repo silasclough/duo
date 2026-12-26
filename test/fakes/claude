@@ -47,6 +47,10 @@ rl.createInterface({ input: process.stdin }).on('line', (l) => {
   if (c.limit) return limit();
   if (c.crash) process.exit(3);
   if (c.long) { let i = 0; const id = `long${process.pid}`; out({ type: 'stream_event', event: { type: 'message_start', message: { id } }, parent_tool_use_id: null }); const t = setInterval(() => { i += 1; out({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: `Part ${i} of the story goes on for a while. ` } }, parent_tool_use_id: null }); if (i > 200) clearInterval(t); }, 150); pending = null; process.on('stopLong', () => clearInterval(t)); return; }
+  if (text.includes('at a steady pace')) { // reads for a while, then a token every 25 ms, and says how many there were
+    const id = `pace${process.pid}-${(n += 1)}`; const ev = (event) => out({ type: 'stream_event', event, parent_tool_use_id: null }); let i = 0; ev({ type: 'message_start', message: { id } });
+    setTimeout(() => { const t = setInterval(() => { i += 1; ev({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: `word${i} ` } }); if (i < 60) return; clearInterval(t); out({ type: 'assistant', parent_tool_use_id: null, message: { id, content: [{ type: 'text', text: 'All sixty words.' }] } }); ev({ type: 'message_delta', delta: {}, usage: { output_tokens: 60 } }); result({}); }, 25); }, 700); return;
+  }
   if (text === 'STALL') { out({ type: 'stream_event', event: { type: 'message_start', message: { id: 'h' } }, parent_tool_use_id: null }); out({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'half a rep' } }, parent_tool_use_id: null }); return; }
   if (/^(BROWSE|PHONE) /.test(text)) { const kind = text.startsWith('PHONE') ? 'simulator' : 'browser'; // runs the given browser steps through the server Duo configured
     const s = JSON.parse(arg('--mcp-config')).mcpServers[kind]; const p = require('child_process').spawn(s.command, s.args, { env: { ...process.env, ...s.env } }); const wait = new Map(); rl.createInterface({ input: p.stdout }).on('line', (x) => { const r = JSON.parse(x); wait.get(r.id)(r.result); });

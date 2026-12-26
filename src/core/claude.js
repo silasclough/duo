@@ -135,6 +135,7 @@ class ClaudeSession extends EventEmitter {
     this.asks = new Map();
     this.agents = new Set(); // Claude's own agents still working, which can outlast a reply
     this.busy = false;
+    this.gen = null; this.made = { n: 0, secs: 0 }; // see clock()
     this.fail = null;
     this.rate = null;
     this.p = new ClaudeProcess(account, args, cwd, env);
@@ -154,9 +155,27 @@ class ClaudeSession extends EventEmitter {
     this.p.write({ type: 'user', message: { role: 'user', content }, parent_tool_use_id: null, session_id: this.sessionId || '' });
   }
   finish(r) {
-    this.busy = false;
+    this.busy = false; this.tally();
+    const speed = this.local && this.made.n >= 8 && this.made.secs >= 0.2 ? this.made.n / this.made.secs : null; this.made = { n: 0, secs: 0 };
     for (const [id, r] of this.asks) if (!r.agent_id || this.p.closed) { this.asks.delete(id); this.emit('event', { kind: 'ask-gone', reqId: id }); }
-    this.emit('event', { kind: 'done', ...r });
+    this.emit('event', { kind: 'done', ...r, ...(speed && { speed }) });
+  }
+  // How fast a local model writes. The clock runs from its first token to its last, so reading the prompt and running tools do not count.
+  clock(e) {
+    const now = performance.now();
+    if (e.type === 'message_start') { this.tally(); this.gen = { n: 0, first: now, last: now, told: now, tools: false }; }
+    const g = this.gen; if (!g) return;
+    if (e.type === 'content_block_start' && e.content_block && e.content_block.type === 'tool_use') g.tools = true; // may arrive in one go, so the server's total would not fit the time
+    if (e.type === 'message_delta') this.tally(e.usage && e.usage.output_tokens);
+    if (e.type !== 'content_block_delta') return;
+    if (!g.n) { g.first = now; g.told = now; }
+    g.n += 1; g.last = now;
+    if (g.n >= 8 && now - g.told >= 500) { g.told = now; this.emit('event', { kind: 'speed', speed: (g.n - 1) / ((now - g.first) / 1000) }); }
+  }
+  // Servers send about one token at a time; their own count, when there is one, is exact.
+  tally(count) {
+    const g = this.gen; this.gen = null; if (!g || g.n < 2) return;
+    this.made.n += (!g.tools && count > g.n ? count : g.n) - 1; this.made.secs += (g.last - g.first) / 1000;
   }
 
   handle(m) {
@@ -176,7 +195,7 @@ class ClaudeSession extends EventEmitter {
     if (m.type === 'control_cancel_request') { this.asks.delete(m.request_id); ev({ kind: 'ask-gone', reqId: m.request_id }); return; }
     if (m.type === 'control_request') { this.ask(m); return; }
     if (m.type === 'stream_event') {
-      const e = m.event;
+      const e = m.event; if (this.local) this.clock(e);
       if (e.type === 'message_start') { this.cur = e.message.id; this.down = false; }
       if (e.type === 'content_block_delta') {
         const id = `${this.cur}:${e.index}`;

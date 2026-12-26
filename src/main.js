@@ -34,9 +34,9 @@ function snapshot() {
   const login = accounts.login && { accountId: accounts.login.accountId, provider: accounts.login.provider, ready: !!accounts.login.url, manual: !!accounts.login.manualUrl, error: accounts.login.error };
   return {
     accounts: d.accounts.map((a) => ({ ...a, dir: undefined, usage: d.usage[a.id] || null, block: d.blocks[a.id] || null, weight: planSize(a, d.usage[a.id]) })),
-    projects: d.projects, threads: d.threads.map((t) => ({ ...t, legs: undefined, claude: !!(t.legs && t.legs.claude) })), models: d.models, settings: d.settings,
+    projects: d.projects, threads: d.threads.map((t) => ({ ...t, legs: undefined, claude: !!(t.legs && t.legs.claude), next: engine.next(t) })), models: d.models, settings: d.settings,
     combined: combine(d.accounts, d.usage), login, privateBrowser: BROWSERS[0] ? BROWSERS[0][0] : null,
-    running: Object.fromEntries([...engine.running].map(([id, r]) => [id, { status: r.status, queue: r.queue.map((q) => ({ id: q.id, text: q.text, files: q.files })) }])),
+    running: Object.fromEntries([...engine.running].map(([id, r]) => [id, { status: r.status, speed: r.speed || null, queue: r.queue.map((q) => ({ id: q.id, text: q.text, files: q.files })) }])),
     agents: [...engine.agents.values()].filter((a) => a.entry.status === 'running').length,
     asks: [...engine.asks].map(([id, a]) => ({ id, threadId: a.threadId, ask: a.ask })),
     tools: { claude: !!findTool('claude'), codex: !!findTool('codex'), local: !!findTool('claude'), simulator: !!(simulator && simulator.available), claudeApp: claudeApp.there() },
@@ -267,7 +267,7 @@ app.whenReady().then(() => {
   voice = new Voice(store, engine, dictation); voice.on('event', (m) => push({ type: 'voice', event: m }));
   accounts.on('changed', pushState); accounts.on('login', pushState);
   engine.on('state', pushState); engine.on('ask', pushState); engine.on('ask-gone', pushState); engine.on('queue', pushState);
-  for (const t of ['entry', 'delta', 'status', 'unsent', 'finished']) engine.on(t, (m) => push({ type: t, ...m }));
+  for (const t of ['entry', 'delta', 'status', 'speed', 'unsent', 'finished']) engine.on(t, (m) => push({ type: t, ...m }));
   const alert = (threadId, body, heard) => {
     const open = win && !win.isDestroyed(); // the window can be closed while a chat works on
     if ((open && win.isFocused()) || !Notification.isSupported()) return;

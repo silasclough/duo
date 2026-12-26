@@ -56,6 +56,7 @@ class Engine extends EventEmitter {
   touch(threadId, e) { this.store.saveThread(threadId); this.emit('entry', { threadId, entry: e }); }
   state() { this.store.save(); this.emit('state'); }
   status(threadId, text) { const r = this.running.get(threadId); if (r) { r.status = text; this.emit('status', { threadId, text }); } }
+  speed(threadId, speed) { const r = this.running.get(threadId); if (r && (r.speed || null) !== speed) { r.speed = speed; this.emit('speed', { threadId, speed }); } } // tokens per second, local models only
 
   // keep: asked by an agent that goes on after the reply, so the question outlives the reply too.
   ask(threadId, ask, answer, keep = false) {
@@ -311,6 +312,7 @@ class Engine extends EventEmitter {
       const on = (e) => {
         if (['text', 'thinking', 'tool-start'].includes(e.kind)) this.status(threadId, '');
         if (e.kind === 'usage') this.noteUsage(accountId, e);
+        else if (e.kind === 'speed') { if (watched) this.speed(threadId, e.speed); } // an agent's speed is not the chat's
         else if (e.kind === 'status') this.status(threadId, e.text);
         else if ((e.kind === 'ask' && e.agent && watched) || e.kind === 'agent' || e.kind === 'wake') return; // see watch()
         else if (e.kind === 'ask') {
@@ -320,6 +322,7 @@ class Engine extends EventEmitter {
           for (const id of mine.values()) this.dropAsk(id);
           // Keep the unfinished sentence when a reply is cut off.
           if (e.status !== 'ok') for (const [id, t] of partial) if (t.trim()) sink({ kind: 'text', id, text: t, cut: true });
+          if (watched) { this.speed(threadId, null); if (e.speed) sink({ kind: 'speed', speed: e.speed }); }
           resolve(e);
         } else {
           if (e.kind === 'delta') { partial.set(e.id, (partial.get(e.id) || '') + e.text); this.status(threadId, ''); }
@@ -397,11 +400,12 @@ class Engine extends EventEmitter {
   sinkFor(threadId, account, model, live) {
     const project = this.store.project(this.store.thread(threadId).projectId);
     const who = { accountId: account.id, provider: account.provider, model };
-    const tools = new Map();
+    const tools = new Map(); let said = null;
     const rel = (p) => (p.startsWith(`${project.path}/`) ? p.slice(project.path.length + 1) : p);
     const sink = (e) => {
       if (e.kind === 'delta' || e.kind === 'thinking-delta') this.emit('delta', { threadId, id: e.id, kind: e.kind === 'delta' ? 'assistant' : 'thinking', text: e.text, ...who });
-      else if (e.kind === 'text') this.push(threadId, { type: 'assistant', streamId: e.id, text: e.text, cut: e.cut, ...who });
+      else if (e.kind === 'text') said = this.push(threadId, { type: 'assistant', streamId: e.id, text: e.text, cut: e.cut, ...who });
+      else if (e.kind === 'speed') { if (said) { said.speed = e.speed; this.touch(threadId, said); } }
       else if (e.kind === 'thinking') this.push(threadId, { type: 'thinking', streamId: e.id, text: e.text, ...who });
       else if (e.kind === 'notice') this.push(threadId, { type: 'notice', text: e.text });
       else if (e.kind === 'tool-start') {
@@ -460,6 +464,8 @@ class Engine extends EventEmitter {
     const d = this.store.data;
     return route({ accounts: d.accounts, thread, settings: d.settings, usage: d.usage, blocks: d.blocks, models: d.models, tried });
   }
+  // Who would answer the next message as things stand.
+  next(thread) { const { pick } = this.route(thread, new Set()); return pick && { id: pick.account.id, model: this.modelName(pick.account, pick.model) }; }
   modelName(account, model) {
     const l = this.store.data.models[modelKey(account)] || [];
     const m = l.find((x) => x.id === model) || l.find((x) => x.isDefault);

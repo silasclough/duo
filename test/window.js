@@ -72,6 +72,16 @@ app.whenReady().then(async () => {
   await js("[...document.querySelectorAll('#pop button')].find(b=>b.textContent.includes('Small Coder')).click()"); await wait(400);
   await type('hello local'); await wait(1800); await shot('local-chat'); await js(button('Allow once')); await wait(700);
   if (!/Small Coder/.test(await js("return document.querySelector('.modelbtn').innerText")) || !/permission allow/.test(await js("return [...document.querySelectorAll('.log .md')].pop().innerText"))) fail('local chat did not work');
+  // a local model: no account to choose, says where it runs and how fast it writes
+  const bar = () => js("return document.querySelector('.chips').innerText.replace(/\\s+/g,' ')"); if (await js("return !!document.querySelector('.planbtn')") || !/Small Coder on /.test(await bar())) fail(`local chips: ${await bar()}`);
+  await type('write at a steady pace'); let quick = ''; for (let i = 0; i < 40 && !quick; i += 1) { await wait(60); quick = await js("const p=document.querySelector('.working .pace');return p?p.textContent:''"); } if (!/^\d+ tokens per second$/.test(quick)) fail('no speed while writing'); await shot('pace-live');
+  await wait(2000); await shot('pace-done'); if (!/\d tokens per second/.test(await js("return [...document.querySelectorAll('.log .md')].pop().innerText"))) fail('no speed under the reply');
+  // back to a plan: the account choice returns, holds only that company's accounts, and leaves the model alone
+  const pick = (name) => js(`[...document.querySelectorAll('#pop button')].find(b=>b.querySelector('.name').textContent===${JSON.stringify(name)}).click()`);
+  await js("duo.call('setAccount','c1',{enabled:true})"); await wait(300); await js("document.querySelector('.modelbtn').click()"); await pick(await js("return S.models.claude[0].name")); await wait(300); await js("document.querySelector('.planbtn').click()"); await shot('account-menu');
+  if (await js("return [...document.querySelectorAll('#pop .name')].map(x=>x.textContent).join()") !== 'Automatic,Claude main,Claude second') fail('account menu shows the wrong accounts');
+  await pick('Claude second'); await wait(300); if (!/Account Claude second/.test(await bar()) || await js("return thread().model.provider") !== 'claude') fail(`chosen account: ${await bar()}`); await shot('account-chosen');
+  await js("document.querySelector('.modelbtn').click()"); await pick('Small Coder'); await wait(300); if (await js("return thread().startWith") !== 'auto' || await js("return !!document.querySelector('.planbtn')")) fail('a local model kept the Claude account'); await js("duo.call('setAccount','c1',{enabled:false})"); await wait(300);
   // screens the stand-ins cannot reach by themselves
   await js(`S.asks=[{id:'x',threadId:cur,ask:{type:'plan',plan:'## Plan\\n\\n1. Add the page\\n2. Check the form in \`route.js\`\\n3. Run the tests'}}];dock();`); await shot('plan'); await js('S.asks=[];dock()');
   const names = "const k=keyOf(S.accounts.find(a=>a.provider==='local'));S.models[k]=Array.from({length:17},(_,i)=>({id:'m'+i,name:i?'Qwen3 42B A3B 2507 Thinking Abliterated Uncensored TOTAL RECALL v2 Medium MASTER CODER Qx'+i:'Gemma 27B',isDefault:i===1,loaded:i===1,efforts:[]}));thread().model={provider:k,id:'m4'};";

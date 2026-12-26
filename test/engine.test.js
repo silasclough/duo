@@ -129,6 +129,13 @@ test('chats', { concurrency: 6 }, async (t) => {
       const p = list[1].prompts()[0]; assert.equal(p.base, list[1].server.url); assert.equal(p.room, '65536'); assert.equal(p.model, 'small-coder'); assert.match(p.prompt, /USER: build it/);
       engine.closeSession(thread.id); await new Promise((r) => setTimeout(r, 400)); assert.deepEqual(list[1].server.calls, ['load small-coder', 'unload inst-1']);
     }),
+    it('says how fast a local model writes, and only a local one', [['claude', A], ['local', { kind: 'lmstudio' }]], {}, async ({ say, engine, thread, list }) => {
+      const seen = []; engine.on('speed', (m) => seen.push(m.speed));
+      let e = await say('write at a steady pace'); assert.equal(last(e, 'assistant').speed, undefined); assert.equal(seen.length, 0); assert.equal(engine.next(thread).id, list[0].id);
+      thread.model = { provider: `local:${list[1].id}`, id: 'small-coder' }; assert.equal(engine.next(thread).id, list[1].id);
+      e = await say('again at a steady pace'); const { speed } = last(e, 'assistant'); const live = seen.filter(Boolean);
+      assert.ok(speed > 15 && speed < 41, `${speed}`); assert.ok(live.length >= 1 && live.every((x) => x > 10 && x < 45), live.join()); assert.equal(seen.at(-1), null); // the 0.7 s of reading is left out
+    }),
     it('a chosen local model that is not running never falls back to a plan', [['claude', A], ['local', { kind: 'ollama' }]], {}, async ({ say, list, thread }) => {
       thread.model = { provider: `local:${list[1].id}`, id: 'small-coder' }; await say('one'); assert.equal(list[1].prompts().length, 1);
       list[1].server.close(); const e = await say('two'); assert.match(last(e, 'error').text, /not running/); assert.equal(list[0].prompts().length, 0);
