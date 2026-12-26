@@ -11,13 +11,13 @@ One Mac app for all your Claude and ChatGPT plans, plus local models from LM Stu
 
 Pictures and videos (`src/core/media.js`, `src/ui/media.js`) show inside chats when a step returns or makes one, or a reply names one. Copies of returned pictures are kept in `media/<chat>` in the data folder and go to the Trash with the chat. Nothing is loaded from the web. `src/ui/steps.js` folds steps in a row into one line.
 
-Dictation (`native/dictate.swift`, `src/core/dictation.js`, `src/ui/dictate.js`) runs on this Mac: Apple's recognition shows words live, then Parakeet corrects the passage. `scripts/setup-parakeet.sh` sets up Parakeet and the Kokoro voice and downloads their models; without it Duo uses Apple's alone. Needs macOS 26.
+Dictation (`native/dictate.swift`, `src/core/dictation.js`, `src/ui/dictate.js`) runs on this Mac: Apple's recognition shows words live, then Whisper corrects the passage (`scripts/setup-whisper.sh`), or Parakeet when that is chosen in Settings or Whisper is missing. Voice mode always uses Parakeet, because it is quicker. `scripts/setup-parakeet.sh` sets up Parakeet and the Kokoro voice and downloads their models; without it Duo uses Apple's alone. Needs macOS 26.
 
 Voice mode (`native/voice.swift`, `src/core/voice.js`, `src/core/spoken.js`, `src/ui/voice.js`) uses the same recognition plus the Kokoro voice in `~/Library/Application Support/Duo/kokoro` (falls back to a Mac voice). `npx electron test/voice.js shots` holds whole spoken conversations with recorded speech.
 
 Agents (`src/ui/agents.js`): one page for Duo's agents and the ones Claude starts itself. Claude's own can outlast a reply; `watch` and `wake` in `engine.js` follow them and show the answer Claude gives when one reports back.
 
-Local models search the web through `src/core/web-server.js`, which asks Exa's public search service (no account; it has a rate limit). Pages can be read without asking only if they came up in a search. Themes and fonts are in `src/ui/look.js` and at the end of `style.css`; sounds are made in `src/ui/sounds.js`.
+Local models search the web through `src/core/web-server.js`, which asks Exa's public search service (no account; it has a rate limit). Pages can be read without asking only if they came up in a search. Themes and fonts are in `src/ui/look.js` and at the end of `style.css`; sounds are in `src/ui/sounds.js` and `src/ui/sounds/`. The opening animation is `src/ui/splash.js`; `npx electron test/splash.js <folder>` checks it and saves a sheet of its frames.
 
 Browser (`src/browser.js`, `src/core/browser-server.js`, `src/ui/browser.js`): each chat has one page, which its assistant can open, read, click and type in without permission questions, and which the user sees in the Browser panel. Agents do not get it. Pages keep working while out of sight. It has its own sign-ins (`persist:browser`), opens only http and https, blocks downloads and page permissions, and leaves passwords (except on localhost) and file choosers to the user. In plan mode pages can only be opened and read.
 
@@ -30,5 +30,17 @@ Phone remote (`src/core/remote.js`, `ios/`): off by default, only on this Mac's 
 iOS simulator (`src/core/simulator.js`, `src/core/simulator-server.js`, `src/ui/simulator.js`, `native/simulator.m`): shows a simulator's live screen in the side panel, where the user and the assistant can both tap and type. Only there when the Mac has Xcode. Apple has no public interface for the screen and touches, so the helper loads the frameworks Xcode's own simulator uses; a new Xcode may need changes in `native/simulator.m`. `npx electron test/simulator.js shots` checks it on a simulator of its own (about a minute). Agents and local models do not get it.
 
 Import from Claude Code (`src/core/claude-history.js`, `src/ui/import.js`): lists the chats saved in `~/.claude/projects` and turns the picked ones into Duo chats. Those files are only read. The first new message resumes a copy (`--fork-session`), so the original never changes; a chat Claude Code cannot resume from its folder gets a written catch-up instead. `npx electron test/import.js shots` checks it, and the microphone menu.
+
+The sidebar has two tabs (`src/ui/chats.js`): Chat, without a project folder or coding controls, latest first; and Code, the projects. It follows the open chat. New chats go to the first account in the list that has usage left (`router.js`).
+
+Chats in a project: pinned first, then the ones used most lately. `heat` in `store.js` counts the user's messages, each worth half as much after two weeks. Only the top three show, plus any that are open, working, asking or used in Duo today; the rest are behind “Show more”. Clicking a project's name folds it. `npx electron test/chats.js shots` checks it.
+
+Keeping up with Claude Code (`src/core/claude-follow.js`, `settings.follow`): watches `~/.claude/projects`. New chats, and older ones used again, are brought in; imported chats are read again when they grow. A chat carried on in Duo (`sentAt`) is left alone from then on, and so are chats and projects removed from Duo (`skip` in `duo.json`). `node --test test/follow.test.js` checks it.
+
+“Claude app” at the top of a chat (`src/core/claude-app.js`) opens the chat's Claude conversation in the Claude app with `claude --desktop --resume`, which wants a terminal, so it runs under `expect`. It stays the same conversation. Every line in its file says which app wrote it (`entrypoint`), so `claude-follow.js` adds only what was not said through Duo.
+
+Preview: the browser also opens pages from the chat's project folder (`duo-page://<project>/<file>` in `src/browser.js`). Hidden files and `node_modules` are refused, links out of the folder too. The page refreshes when a file changes. Steps that made a page get a Preview button.
+
+Projects are ordered by `settings.projectOrder`: `recent` or `added`.
 
 The microphone for dictation is `settings.mic` (right-click the button, or Settings). Voice mode uses the Mac's own choice.

@@ -13,13 +13,13 @@ require('../src/main.js');
 const wait = (ms) => new Promise((ok) => setTimeout(ok, ms)); const fail = (m) => { console.log('FAIL', m); process.exitCode = 1; };
 process.on('unhandledRejection', (e) => { console.log('FAIL', e.stack); app.exit(1); });
 app.whenReady().then(async () => {
-  setTimeout(() => { console.log('FAIL timed out'); app.exit(1); }, 58000); await wait(1200);
+  setTimeout(() => { console.log('FAIL timed out'); app.exit(1); }, 75000); await wait(1200);
   const win = BrowserWindow.getAllWindows()[0]; const w = win.webContents; w.on('console-message', (e) => { if (e.level === 'error' || e.level === 'warning') fail(e.message); });
   const js = (s) => w.executeJavaScript(`(async()=>{${s}})()`).catch((e) => fail(`${s.slice(0, 90)}: ${e.message}`)); const is = async (s, m) => { if (!await js(`return ${s}`)) fail(m); };
   const shot = async (n, themes = ['light', 'dark']) => { for (const t of themes) { nativeTheme.themeSource = t; await wait(350); fs.writeFileSync(path.join(out, `${n}-${t}.png`), (await w.capturePage()).toPNG()); } };
   const button = (t, within = '') => `[...document.querySelectorAll('${within} button')].find(b=>b.textContent.includes(${JSON.stringify(t)})).click();`; const type = (t, b = 'Send') => js(`const b=document.querySelector('textarea.say');b.value=${JSON.stringify(t)};b.dispatchEvent(new Event('input'));${button(b, '.composer')}`);
   // no folder at all
-  await shot('start'); await js(button('New chat', '#side')); await wait(500); await is("document.querySelector('textarea.say')&&/Folder none/.test(document.querySelector('.chips').innerText)", 'a chat could not start without a folder'); await shot('no-folder');
+  await shot('start'); await js(button('New chat', '#side')); await wait(500); await is("document.querySelector('textarea.say')&&project().loose", 'a chat could not start without a folder'); await shot('no-folder');
   // waiting messages
   await type('Tell me something'); await wait(500); await type('Then make it shorter,\nand add a title', 'Queue'); await type('Also in Dutch', 'Queue'); await wait(300);
   await is("document.querySelectorAll('.waits').length===2&&/Also in Dutch/.test(document.querySelector('.queue').innerText)", 'waiting messages are not shown'); await shot('queue');
@@ -42,5 +42,11 @@ app.whenReady().then(async () => {
   // the waveform follows the sound, and says so when there is none
   await js("const real=call;window.call=async(n,...a)=>n==='dictate'?'x':real(n,...a);$('.mic').click()"); await wait(300); // never the real microphone
   await js("Dictate.event({id:'x',type:'ready'})"); await js("for(let i=0;i<24;i++){Dictate.event({id:'x',type:'level',level:.5,bars:[.1,.3,.7,.5]});await new Promise(r=>setTimeout(r,100))}"); await is("!$('.wave').hidden&&Dictate.bars()>40", 'the waveform does not move'); await shot('wave'); await wait(3200); await is("/No sound/.test($('.wave').innerText)", 'silence is not pointed out');
+  // files held over the window
+  await js("view='chat';draw(true)"); const drag = (type, kind = 'file') => js(`const d=new DataTransfer();${kind === 'file' ? "d.items.add(new File(['x'],'a.png',{type:'image/png'}))" : "d.setData('text/plain','x')"};document.querySelector('#main').dispatchEvent(new DragEvent('${type}',{bubbles:true,cancelable:true,dataTransfer:d}))`);
+  await drag('dragover', 'text'); await is("$('#drop').hidden", 'dragging text offers to add files'); const keep = setInterval(() => drag('dragover'), 150); await wait(500); await is("!$('#drop').hidden&&/Drop files and photos here/.test($('#drop').innerText)", 'no sign that files can be dropped'); await shot('drop'); clearInterval(keep); await wait(1000); await is("$('#drop').hidden", 'the drop sign stays after the files left');
+  await drag('dragover'); await is("!$('#drop').hidden", 'the drop sign does not come back'); await js("document.dispatchEvent(new DragEvent('dragleave'))"); await is("$('#drop').hidden", 'the drop sign stays after leaving the window');
+  // the buttons at the top stay on one line, also in a small window
+  await js("S.tools.claudeApp=true;S.tools.simulator=true;thread().claude=true;project().loose=false;thread().title='A rather long title for a chat about many things';draw(true)"); for (const width of [1320, 820]) { win.setContentSize(width, 700); await wait(400); await is("document.querySelector('.toclaude')&&[...document.querySelectorAll('#main>header button')].every(b=>b.offsetHeight<36&&b.getBoundingClientRect().right<=innerWidth)", `the top buttons do not fit at ${width}`); await shot(`top-${width}`, ['dark']); }
   console.log('done'); app.exit(process.exitCode || 0);
 });

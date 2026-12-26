@@ -1,5 +1,5 @@
 'use strict';
-/* global h, S, Media */
+/* global h, S, Media, showPage */
 // Steps taken one after another share a single line that says what was done. Click it to see each one.
 const Steps = (() => {
   const KIND = { Read: 'read', 'View image': 'look', Edit: 'edit', Write: 'edit', MultiEdit: 'edit', NotebookEdit: 'edit', Bash: 'run', Command: 'run', Grep: 'search', Glob: 'search', ToolSearch: 'search', WebSearch: 'web', 'Web search': 'web', WebFetch: 'page', ...Object.fromEntries(['Open page', 'Read page', 'Click', 'Type', 'Press key', 'Scroll', 'Go back', 'Look at page'].map((n) => [n, 'browse'])), ...Object.fromEntries(['List simulators', 'Open simulator', 'Look at simulator', 'Run app', 'Tap', 'Swipe', 'Type in app', 'Press', 'Open link'].map((n) => [n, 'phone'])) };
@@ -25,7 +25,9 @@ const Steps = (() => {
     g.children[0].replaceChildren(h('i.mark', { class: busy ? 'running' : '' }), h('b', {}, busy ? SAY[kind(busy)][1] : sum(list)), busy ? h('code.cut.dim', {}, busy.title.split('\n')[0] || busy.name) : '', busy && list.length > 1 ? h('span.small.dim', {}, `step ${list.length}`) : '', bad ? h('span.small.dim', {}, `${bad} failed`) : '', h('i.chev', { 'aria-hidden': 'true' }));
     // Pictures stay in view while the steps are folded away. One already shown is not shown again when it is read back.
     const refs = []; for (const e of list) { if (e.name === 'Read' && refs.some((r) => r === e.title || r.endsWith(`/${e.title}`))) continue; refs.push(...(e.media || (e.name === 'Read' && Media.isMedia(e.title) ? [e.title] : []))); } const key = refs.join('\n');
-    if ((g.dataset.media || '') !== key) { g.dataset.media = key; g.children[2]?.remove(); if (refs.length) g.append(gallery(refs)); }
+    const pages = [...new Set(list.filter((e) => kind(e) === 'edit' && e.status === 'ok').flatMap((e) => e.paths || []).filter((p) => /\.(html?|svg)$/i.test(p)))].slice(-3); const had = g.querySelector(':scope>.pages');
+    if ((had ? had.dataset.key : '') !== pages.join('\n')) { had?.remove(); if (pages.length) g.append(h('div.pages', { 'data-key': pages.join('\n') }, pages.map((p) => h('button.line', { title: p, onclick: () => showPage(p) }, `Preview ${p.split('/').pop()}`)))); }
+    if ((g.dataset.media || '') !== key) { g.dataset.media = key; g.shots?.remove(); g.shots = null; if (refs.length) { g.shots = gallery(refs); g.append(g.shots); } }
   }
   return { joins, add, paint, sum, level };
 })();

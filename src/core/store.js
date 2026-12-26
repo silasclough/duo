@@ -12,13 +12,25 @@ const DEFAULT_SETTINGS = {
   fallbackModels: { claude: 'opus', codex: '' }, // '' = that provider's default
   shareSetup: true,
   detail: 'folded', // how much of the work a chat shows: replies | folded | steps | full
-  sounds: true, // reply finished, dictation on and off
+  opening: true, // the animation while Duo starts
+  sounds: true, // Duo opening, reply finished or failed, dictation on and off
   webSearch: true, // for local models; Claude and ChatGPT have their own
   browser: true, // assistants may use Duo's own browser
   simulator: true, // and iOS simulators, when Xcode is there
+  follow: true, // bring in chats from Claude Code by themselves
+  projectOrder: 'recent', // recent: the project used last comes first | added
+  speech: '', // the model that corrects dictation: whisper | parakeet | '' = the best one set up
   mic: null, // { id, name } of the microphone to dictate with; null = the Mac's own choice
   look: { theme: 'duo', mode: 'system', background: '#20242c', font: '', code: '', size: 'normal' },
 };
+
+// How much a chat is used lately: every message from the user counts, half as much for each two weeks that pass.
+// Kept as a logarithm on a fixed clock, so chats can be compared at any time without counting again.
+const HALF = 14 * 864e5;
+function used(t, at) {
+  const one = (at || 0) / HALF; const [low, high] = t.heat == null ? [-Infinity, one] : [Math.min(t.heat, one), Math.max(t.heat, one)];
+  t.heat = high + Math.log2(1 + 2 ** (low - high)); t.said = (t.said || 0) + 1;
+}
 
 const newId = () => crypto.randomUUID();
 
@@ -50,6 +62,8 @@ class Store {
       models: data.models || {},
       usage: data.usage || {},
       blocks: data.blocks || {},
+      followSince: data.followSince || 0,
+      skip: { chats: [], folders: [], ...data.skip }, // Claude Code chats and projects the user removed from Duo
       settings: {
         ...DEFAULT_SETTINGS,
         ...data.settings,
@@ -63,8 +77,12 @@ class Store {
     for (const a of this.data.accounts) if (a.askFirst == null) a.askFirst = askAll || a.provider === 'local';
     for (const a of this.data.accounts) if (!a.shade) a.shade = this.freeShade(a.provider);
     this.entries = new Map();
+    // Chats from before Duo counted messages are counted once.
+    for (const t of this.data.threads) if (t.said == null) { let list = []; try { list = JSON.parse(fs.readFileSync(this.threadFile(t.id), 'utf8')); } catch { /* counts as unused; opening it reports the problem */ } this.count(t, list); this.uncounted = true; }
     this.timers = new Map();
+    if (this.uncounted) this.save();
   }
+  count(t, list) { t.said = 0; delete t.heat; for (const e of list) if (e.type === 'user') used(t, e.ts); }
 
   later(key, fn) {
     if (this.timers.has(key)) return;
@@ -116,6 +134,7 @@ class Store {
   addProject(dir) {
     const real = fs.realpathSync(dir);
     let p = this.data.projects.find((x) => x.path === real);
+    this.data.skip.folders = this.data.skip.folders.filter((x) => x !== real);
     if (!p) {
       p = { id: newId(), path: real, name: path.basename(real) || real, notes: '' };
       this.data.projects.unshift(p);
@@ -142,6 +161,7 @@ class Store {
       startWith: 'auto',
       legs: {}, // native conversations: claude, codex:<account>
       lastAccountId: null,
+      said: 0,
     };
     this.data.threads.unshift(t);
     this.entries.set(t.id, []);
@@ -152,12 +172,13 @@ class Store {
   // A chat from Claude Code. Continuing it resumes a copy of the original there.
   importThread(projectId, { from, title, at, entries, id }) {
     const t = this.addThread(projectId); Object.assign(t, { ...(id && { id }), title, updatedAt: at, createdAt: entries.length ? entries[0].ts : at, importedFrom: from, legs: { claude: { id: from, synced: entries.length, copy: true } } });
-    this.entries.set(t.id, entries); this.saveThread(t.id); this.save(); return t;
+    this.count(t, entries); this.entries.set(t.id, entries); this.saveThread(t.id); this.save(); return t;
   }
 
   // Returns the file so the caller can move it to the Trash instead of erasing it.
   removeThread(id) {
     this.flush();
+    const from = (this.thread(id) || {}).importedFrom; if (from) this.data.skip.chats.push(from);
     this.data.threads = this.data.threads.filter((t) => t.id !== id);
     this.entries.delete(id);
     this.save();
@@ -165,4 +186,4 @@ class Store {
   }
 }
 
-module.exports = { Store, newId, DEFAULT_SETTINGS };
+module.exports = { Store, used, newId, DEFAULT_SETTINGS };

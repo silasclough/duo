@@ -28,8 +28,8 @@ function save(dir, images) {
     const kind = SIGNS.find(([, re]) => re.test(buf.subarray(0, 12).toString('latin1')));
     if (!kind) continue;
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const file = path.join(dir, `${crypto.randomUUID()}.${kind[0]}`);
-    fs.writeFileSync(file, buf, { mode: 0o600 });
+    const file = path.join(dir, `${crypto.createHash('sha256').update(buf).digest('hex').slice(0, 32)}.${kind[0]}`);
+    if (!fs.existsSync(file)) fs.writeFileSync(file, buf, { mode: 0o600 }); // named after what is in it, so reading a chat again adds nothing
     out.push(file);
   }
   return out;

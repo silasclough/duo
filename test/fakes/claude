@@ -5,6 +5,7 @@ const dir = process.env.CLAUDE_CONFIG_DIR; const argv = process.argv.slice(2);
 const cfg = () => { try { return JSON.parse(fs.readFileSync(path.join(dir, 'fake.json'))); } catch { return {}; } };
 const log = (o) => fs.appendFileSync(path.join(dir, 'log.jsonl'), JSON.stringify(o) + '\n');
 const arg = (n) => { const i = argv.indexOf(n); return i < 0 ? null : argv[i + 1]; };
+if (argv.includes('--desktop')) { log({ desktop: arg('--resume'), terminal: !!process.stdout.isTTY }); if (!process.stdout.isTTY) { console.error('needs a terminal'); process.exit(1); } process.exit(0); }
 if (argv[0] === 'auth') {
   if (argv[1] === 'logout') { log({ logout: true }); process.exit(0); }
   require('child_process').execFileSync(process.env.BROWSER, ['https://claude.com/cai/oauth/authorize?redirect_uri=http%3A%2F%2Flocalhost']);

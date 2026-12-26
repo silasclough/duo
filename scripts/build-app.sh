@@ -2,7 +2,7 @@
 # Builds and signs Duo.app. Usage: scripts/build-app.sh [output folder]
 set -euo pipefail
 cd "$(dirname "$0")/.."
-OUT="${1:-dist}"; mkdir -p "$OUT"; APP="$OUT/Duo.app"; ID=com.silasclough.duo; V=$(node -p "require('./package.json').version")
+OUT="${1:-dist.noindex}"; mkdir -p "$OUT"; APP="$OUT/Duo.app"; ID=com.silasclough.duo; V=$(node -p "require('./package.json').version")
 [ ! -e "$APP" ] || { echo "$APP already exists. Move it first."; exit 1; }
 ditto node_modules/electron/dist/Electron.app "$APP"
 C="$APP/Contents"; P=/usr/libexec/PlistBuddy
@@ -22,7 +22,7 @@ R="$C/Resources/app"; mkdir -p "$R/node_modules/marked/lib" "$R/node_modules/dom
 cp -R src package.json "$R/"; cp node_modules/marked/lib/marked.umd.js "$R/node_modules/marked/lib/"; cp node_modules/marked/LICENSE* "$R/node_modules/marked/"; cp node_modules/dompurify/dist/purify.min.js "$R/node_modules/dompurify/dist/"; cp node_modules/dompurify/LICENSE "$R/node_modules/dompurify/"
 mkdir -p native/build; xcrun swiftc -O -parse-as-library -swift-version 5 -target arm64-apple-macos26.0 native/dictate.swift native/voice.swift -o native/build/dictate
 xcrun clang -O2 -fobjc-arc -arch arm64 -mmacosx-version-min=26.0 -framework AppKit -framework CoreImage -framework IOSurface -framework ImageIO native/simulator.m -o native/build/simulator; cp native/build/simulator "$C/MacOS/simulator"
-cp native/build/dictate "$C/MacOS/dictate"; cp native/parakeet.py native/speak.py "$R/src/core/"
+cp native/build/dictate "$C/MacOS/dictate"; cp native/whisper.py native/parakeet.py native/speak.py "$R/src/core/"
 set_key "$I" NSMicrophoneUsageDescription mic
 $P -c "Set :NSMicrophoneUsageDescription Duo uses the microphone only while you dictate. Speech is turned into text on this Mac." "$I"
 find "$APP" -name '._*' -delete; xattr -cr "$APP"

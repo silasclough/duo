@@ -6,7 +6,7 @@ const net = require('net');
 const path = require('path');
 const crypto = require('crypto');
 const { EventEmitter } = require('events');
-const { newId } = require('./store');
+const { newId, used } = require('./store');
 const { ClaudeSession, isAgent } = require('./claude');
 const { CodexSession } = require('./codex');
 const { route, modelFor, describeModel, modelKey, isLocal } = require('./router');
@@ -450,7 +450,7 @@ class Engine extends EventEmitter {
         const go = r.queue.length > 0 && (!r.stopped || !!r.now);
         this.state();
         this.emit('queue', { threadId, queue: [] });
-        this.emit('finished', { threadId, stopped: r.stopped, more: go });
+        this.emit('finished', { threadId, stopped: r.stopped, more: go, failed: (this.store.getEntries(threadId).at(-1) || {}).type === 'error' });
         if (r.queue.length && !this.closing && this.store.thread(threadId)) {
           if (!go) this.emit('unsent', { threadId, items: r.queue });
           else this.send(threadId, r.queue.map((q) => q.text).join('\n\n'), r.queue.flatMap((q) => q.files), { voice: r.queue.some((q) => q.voice) });
@@ -467,6 +467,7 @@ class Engine extends EventEmitter {
     const entries = this.store.getEntries(id);
     if (thread.title === 'New chat') thread.title = (text.trim().split('\n')[0] || 'Attached files').slice(0, 70);
     const userEntry = this.push(id, { type: 'user', text, files, ...(voice ? { voice } : {}) });
+    thread.sentAt = userEntry.ts || Date.now(); used(thread, thread.sentAt); this.store.save();
     const { settings } = this.store.data;
     const tried = new Set();
     const reset = new Set();

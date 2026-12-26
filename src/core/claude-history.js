@@ -2,7 +2,7 @@
 // Finds the projects and chats Claude Code (in the terminal, the Claude app or an editor) has saved on this Mac,
 // and turns a saved chat into Duo's own record. Only ever reads those files. Some are over a gigabyte, so the list
 // looks at the start and end of each file, and importing reads line by line on a thread of its own.
-const fs = require('fs'); const os = require('os'); const path = require('path'); const readline = require('readline'); const crypto = require('crypto');
+const fs = require('fs'); const os = require('os'); const path = require('path'); const readline = require('readline');
 const { Worker, isMainThread, parentPort, workerData } = require('worker_threads');
 
 const home = () => process.env.DUO_CLAUDE_PROJECTS || path.join(os.homedir(), '.claude/projects');
@@ -39,22 +39,23 @@ function chat(dir, f) {
     if (o.type === 'assistant') talk = true; if (!first && o.type === 'user') first = typed(o);
   }
   if (!talk && s.size <= 2 * EDGE) return null; // opened, never answered
-  return { id: f.slice(0, -6), title: (named || title || first || last || 'Chat').trim().split('\n')[0].slice(0, 90), at: s.mtimeMs, folders: [...folders], tool: all.some((o) => /^sdk/.test(o.entrypoint || '')) };
+  return { id: f.slice(0, -6), title: (named || title || first || last || 'Chat').trim().split('\n')[0].slice(0, 90), at: s.mtimeMs, folders: [...folders], tool: all.some((o) => /^sdk/.test(o.entrypoint || '')), outside: all.some((o) => o.entrypoint && !/^sdk/.test(o.entrypoint)) };
 }
 
 // Projects with their chats, newest first. `known` maps a saved chat to the Duo chat that has it.
-function list(known = new Map(), projects = []) {
-  let dirs; try { dirs = fs.readdirSync(home(), { withFileTypes: true }).filter((d) => d.isDirectory()); } catch { return []; }
+// `only` limits it to some files, named folder/file.
+function list(known = new Map(), projects = [], only = null) {
+  let dirs; try { dirs = fs.readdirSync(home(), { withFileTypes: true }).filter((d) => d.isDirectory() && (!only || [...only].some((x) => x.startsWith(`${d.name}/`)))); } catch { return []; }
   const out = [];
   for (const d of dirs) {
     if (!process.env.DUO_CLAUDE_PROJECTS && /^-(private-)?(tmp|var-folders)-/.test(d.name)) continue; // temporary folders
     const chats = []; let folder = null; const seen = new Set();
     for (const f of fs.readdirSync(path.join(home(), d.name))) {
-      if (!/^[\w-]+\.jsonl$/.test(f)) continue;
+      if (!/^[\w-]+\.jsonl$/.test(f) || (only && !only.has(`${d.name}/${f}`))) continue;
       let c; try { c = chat(d.name, f); } catch { continue; }
       if (!c) continue; for (const x of c.folders) seen.add(x); folder ||= c.folders.find((x) => slug(x) === d.name) || null;
       const duo = known.get(c.id) || null; if (c.tool && !duo) continue; // started by a program, such as Duo's own agents
-      chats.push({ id: c.id, title: c.title, at: c.at, duo });
+      chats.push({ id: c.id, title: c.title, at: c.at, duo, outside: c.outside });
     }
     if (!chats.length) continue;
     folder ||= [...seen].pop() || null; if (!folder) continue;
@@ -65,7 +66,9 @@ function list(known = new Map(), projects = []) {
 }
 
 // ---- one chat, on its own thread ----
-async function convert({ file, folder, media: keep }) {
+// `live`: Claude Code may still be working, so a last step without a result is left out instead of shown as stopped.
+// `outside`: only what was said in other apps, not through a program such as Duo.
+async function convert({ file, folder, media: keep, live, outside }) {
   const { describeTool, textOf } = require('./claude'); const media = require('./media');
   const nodes = new Map(); const results = new Map(); let before = null; let leaf = null;
   const files = (blocks) => { try { return media.save(keep, media.imagesOf(blocks)).map((p) => ({ path: p, name: path.basename(p) })); } catch { return []; } };
@@ -73,7 +76,7 @@ async function convert({ file, folder, media: keep }) {
   for await (const l of rl) {
     if (l.startsWith('{"type":"') && !/^\{"type":"(user|assistant|system|attachment)"/.test(l)) continue; // bookkeeping, often most of the file
     const o = parse(l); if (!o || !o.uuid || o.isSidechain) continue;
-    const ts = Date.parse(o.timestamp) || Date.now(); const made = []; const add = (e) => made.push({ id: crypto.randomUUID(), ts, ...e });
+    const ts = Date.parse(o.timestamp) || Date.now(); const made = []; const add = (e) => made.push({ id: `${o.uuid}-${made.length}`, ts, ...e });
     const c = o.message && o.message.content;
     if (o.type === 'user') {
       if (Array.isArray(c)) for (const b of c) if (b.type === 'tool_result') results.set(b.tool_use_id, { output: clip(textOf(b.content), 4000), error: !!b.is_error });
@@ -86,24 +89,31 @@ async function convert({ file, folder, media: keep }) {
         else if (b.type === 'tool_use') { const t = describeTool(b.name, b.input); const rel = (p) => (p.startsWith(`${folder}/`) ? p.slice(folder.length + 1) : p); add({ type: 'tool', tool: b.id, name: t.name, title: clip(t.title.replace(`${folder}/`, ''), 2000), detail: clip(t.detail, 4000), diff: t.diff && clip(t.diff, 8000), paths: t.paths.map(rel), status: 'ok', output: '' }); }
       }
     } else if (o.type === 'system' && o.subtype === 'compact_boundary') add({ type: 'notice', text: 'Older messages were summarized to make room.' });
-    nodes.set(o.uuid, { up: o.parentUuid || o.logicalParentUuid || null, before, made }); before = o.uuid;
+    nodes.set(o.uuid, { up: o.parentUuid || o.logicalParentUuid || null, before, made: outside && /^sdk/.test(o.entrypoint || '') ? [] : made }); before = o.uuid;
     if (o.type === 'user' || o.type === 'assistant') leaf = o.uuid;
   }
   // The file is a tree: going back to an earlier message starts a new branch. Follow the newest one up to the start.
   const order = []; const been = new Set();
   for (let id = leaf; id && !been.has(id);) { been.add(id); const n = nodes.get(id); order.push(n.made); id = !n.up ? null : nodes.has(n.up) ? n.up : n.before; }
   const entries = order.reverse().flat();
+  while (live && entries.length && entries.at(-1).type === 'tool' && !results.has(entries.at(-1).tool)) entries.pop();
   for (const e of entries) if (e.type === 'tool') { const r = results.get(e.tool); delete e.tool; if (r) { e.output = r.output; if (r.error) e.status = 'error'; } else e.status = 'stopped'; }
   return entries;
 }
-function read(dir, id, folder, keep) {
+function away(data, key) {
+  return new Promise((ok, no) => {
+    const w = new Worker(__filename, { workerData: data });
+    w.once('message', (m) => (m.error ? no(new Error(m.error)) : ok(m[key]))); w.once('error', no); w.once('exit', () => no(new Error('That chat could not be read.')));
+  });
+}
+const listAway = (known, projects) => away({ chats: { known, projects } }, 'list');
+function read(dir, id, folder, keep, live = false, outside = false) {
   if (!/^[\w-]+$/.test(id) || path.basename(dir) !== dir || dir.startsWith('.')) throw new Error('That chat could not be found.');
   const file = path.join(home(), dir, `${id}.jsonl`); if (!fs.existsSync(file)) throw new Error('That chat could not be found.');
-  return new Promise((ok, no) => {
-    const w = new Worker(__filename, { workerData: { history: { file, folder, media: keep } } });
-    w.once('message', (m) => (m.error ? no(new Error(m.error)) : ok(m.entries))); w.once('error', no); w.once('exit', () => no(new Error('That chat could not be read.')));
-  });
+  return away({ history: { file, folder, media: keep, live, outside } }, 'entries');
 }
 if (!isMainThread && workerData && workerData.history) convert(workerData.history).then((entries) => parentPort.postMessage({ entries }), (e) => parentPort.postMessage({ error: e.message }));
 
-module.exports = { list, read, slug };
+if (!isMainThread && workerData && workerData.chats) parentPort.postMessage({ list: list(workerData.chats.known, workerData.chats.projects) });
+
+module.exports = { list, listAway, read, slug, home };

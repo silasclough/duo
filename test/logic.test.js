@@ -30,6 +30,15 @@ test('handoff keeps requests and recent work inside the budget', () => {
   e.push({ type: 'tool', name: 'Edit', title: 'z.js', status: 'ok', paths: ['z.js'] });
   const s = catchUp(e, { budget: 20000 }); assert.ok(s.length < 24000); assert.match(s, /FIRST GOAL/); assert.match(s, /step 299/); assert.match(s, /left out/); assert.match(s, /FILES CHANGED SO FAR: z.js/);
 });
+test('chats are ranked by how much they were used lately, also ones from before Duo counted', () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'duo-h-')));
+  try {
+    const s = new Store(root); const p = s.addProject(root); const now = Date.now(); const msgs = (n, days) => Array.from({ length: n }, () => ({ type: 'user', text: 'x', ts: now - days * 864e5 }));
+    const add = (title, entries) => s.importThread(p.id, { from: title, title, at: now, entries }); add('old', msgs(100, 140)); add('new', msgs(3, 0)); add('main', msgs(40, 14)); add('empty', [{ type: 'assistant', text: 'x', ts: now }]);
+    const rank = (x) => [...x.data.threads].sort((a, b) => (b.heat ?? -1) - (a.heat ?? -1)).map((t) => `${t.title} ${t.said}`).join(); const want = 'main 40,new 3,old 100,empty 0'; assert.equal(rank(s), want);
+    for (const t of s.data.threads) { delete t.heat; delete t.said; } s.writeMain(); s.flush(); const r = new Store(root); assert.equal(rank(r), want); r.flush(); assert.equal(JSON.parse(fs.readFileSync(path.join(root, 'duo.json'), 'utf8')).threads.every((t) => t.said != null), true);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
 test('store survives restart and a damaged file; account folders link shared setup', () => {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'duo-s-')));
   try {

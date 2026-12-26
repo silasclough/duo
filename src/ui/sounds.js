@@ -1,9 +1,10 @@
 'use strict';
 /* global S */
-// Short, soft sounds: a reply is finished, the microphone is on, the microphone is off. Made here, so there are no files.
+// Short sounds. A reply finished and a reply that failed are files in sounds/ (so is Duo opening, see splash.js); the microphone going on and off is made here.
 const Sounds = (() => {
   // Each note: [when it starts, pitch, how long it rings], in seconds and hertz.
-  const TUNES = { done: [[0, 659.3, 0.5], [0.11, 987.8, 0.7]], on: [[0, 523.3, 0.13], [0.07, 784, 0.2]], off: [[0, 784, 0.13], [0.07, 523.3, 0.2]] };
+  const TUNES = { on: [[0, 523.3, 0.13], [0.07, 784, 0.2]], off: [[0, 784, 0.13], [0.07, 523.3, 0.2]] };
+  const FILES = ['done', 'error'];
   function score(ctx, name) {
     let last;
     for (const [at, pitch, long] of TUNES[name]) {
@@ -19,6 +20,7 @@ const Sounds = (() => {
   function play(name) {
     if (!S || S.settings.sounds === false) return;
     played.push(name); if (played.length > 20) played.shift();
+    if (FILES.includes(name)) { new Audio(`sounds/${name}.mp3`).play().catch(() => { /* no sound output */ }); return; }
     try { const ctx = new AudioContext(); score(ctx, name).onended = () => ctx.close(); } catch { /* no sound output */ }
   }
   return { play, score, played };

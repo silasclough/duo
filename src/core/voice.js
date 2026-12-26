@@ -8,6 +8,7 @@ const { EventEmitter } = require('events');
 const { Reader, plain, askLine, askAnswer } = require('./spoken');
 const { newId } = require('./store');
 
+const QUICK = 'parakeet'; // a conversation cannot wait for the slower Whisper
 const SPEAKERS = [['af_heart', 'Heart'], ['af_bella', 'Bella'], ['am_michael', 'Michael'], ['am_fenrir', 'Fenrir'], ['bf_emma', 'Emma (British)'], ['bm_george', 'George (British)']];
 
 class Voice extends EventEmitter {
@@ -36,7 +37,7 @@ class Voice extends EventEmitter {
     const proc = spawn(this.dictation.native, args, { env: { ...process.env, DUO_WORDS: this.dictation.words(this.store.data.projects.map((p) => p.name)) }, stdio: ['pipe', 'pipe', 'ignore'] });
     const on = { threadId, dir, proc, state: 'starting', text: '', readers: new Map(), known: new Set(this.store.getEntries(threadId).map((e) => e.id)), making: new Map(), n: 0, gen: 0, talking: false, cut: false, hushed: new Set(), ask: null, muted: false };
     this.live = on;
-    this.dictation.warm();
+    this.dictation.warm(QUICK);
     if (this.speakers().length) this.mouth(on);
     proc.stdin.on('error', () => {});
     readline.createInterface({ input: proc.stdout }).on('line', (l) => { let m; try { m = JSON.parse(l); } catch { return; } if (this.live === on) this.helper(m); });
@@ -70,7 +71,7 @@ class Voice extends EventEmitter {
     const { live: on } = this;
     if (m.type === 'level') { this.emit('event', { threadId: on.threadId, level: m.level, way: m.way }); return; }
     if (m.type === 'ready') on.ready = true;
-    else if (m.type === 'partial') { on.text = m.text; if (!m.text) on.cut = false; this.dictation.warm(); } else if (m.type === 'speaking') on.talking = true;
+    else if (m.type === 'partial') { on.text = m.text; if (!m.text) on.cut = false; this.dictation.warm(QUICK); } else if (m.type === 'speaking') on.talking = true;
     else if (m.type === 'saying') on.saying = m.text; else if (m.type === 'spoken') { on.talking = false; on.saying = ''; } else if (m.type === 'interrupted') { on.cut = this.engine.running.has(on.threadId); this.quiet(); } else if (m.type === 'utterance') { this.said(m).catch((e) => this.emit('event', { threadId: on.threadId, error: e.message })); return; } else if (m.type === 'error') { this.emit('event', { threadId: on.threadId, error: m.message }); this.stop(); return; }
     this.show();
   }
@@ -78,7 +79,7 @@ class Voice extends EventEmitter {
   // ---- what the user said ----
   async said({ text, file }) {
     const { live: on } = this;
-    const better = await this.dictation.improve(file).catch(() => '');
+    const better = await this.dictation.improve(file, [], QUICK).catch(() => '');
     fs.rmSync(file, { force: true });
     if (this.live !== on) return;
     const t = better || text; const p = plain(t);
