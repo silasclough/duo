@@ -90,10 +90,14 @@ async function prepare(account, id) {
   return { context: 32768 };
 }
 
-// Gives the memory back. Runs on its own so it still happens while Duo is quitting.
+// Whether this Mac runs the server, so its models use this Mac's memory.
+const isHere = (account) => /^https?:\/\/(localhost|127\.|\[::1\])/.test(account.url || '');
+
+// Gives the memory back. Runs on its own so it still happens while Duo is quitting. Resolves when the server is done.
 function unload(account, instance) {
   const c = spawn('/usr/bin/curl', ['-sm', '20', '-H', 'content-type: application/json', '-d', JSON.stringify({ instance_id: instance }), `${account.url}/api/v1/models/unload`], { detached: true, stdio: 'ignore' });
-  c.on('error', () => {}); c.unref();
+  c.unref();
+  return new Promise((ok) => { c.on('error', ok); c.on('close', ok); });
 }
 
 function env(account, id, context) {
@@ -109,4 +113,4 @@ function explain(account, message) {
   return `${account.name}: ${t.split(/\n|Traceback/)[0].trim().slice(0, 400) || 'The server could not finish this reply.'}`;
 }
 
-module.exports = { explain, PRESETS, cleanUrl, inspect, prepare, unload, env };
+module.exports = { explain, PRESETS, cleanUrl, inspect, prepare, unload, isHere, env };

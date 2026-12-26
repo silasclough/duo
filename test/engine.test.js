@@ -136,6 +136,30 @@ test('chats', { concurrency: 6 }, async (t) => {
     it('a local model loaded with too little room says how to fix it', [['local', { kind: 'lmstudio', loaded: 4096 }]], {}, async ({ say }) => {
       assert.match(last(await say('x'), 'error').text, /only 4,096 tokens.*Eject it/);
     }),
+    it('switching local models waits until the old one is out of memory', [['local', { kind: 'lmstudio', slow: 500 }]], {}, async ({ say, engine, list, thread }) => {
+      engine.memory = async () => ({ total: 64e9, free: 60e9 }); const key = `local:${list[0].id}`;
+      thread.model = { provider: key, id: 'small-coder' }; await say('one'); thread.model = { provider: key, id: 'big-coder' }; assert.ok(!last(await say('two'), 'error'));
+      assert.deepEqual(list[0].server.calls, ['load small-coder', 'unload inst-1', 'load big-coder']);
+      thread.model = { provider: key, id: 'small-coder' }; await say('three'); assert.deepEqual(list[0].server.calls.slice(3), ['unload inst-2', 'load small-coder']);
+    }),
+    it('a quiet chat gives up its local model only when the memory is needed', [['local', { kind: 'lmstudio' }]], {}, async ({ say, engine, list, thread, store }) => {
+      let total = 256e9; engine.memory = async () => ({ total, free: total }); const key = `local:${list[0].id}`; const other = store.addThread(thread.projectId); const { calls } = list[0].server;
+      thread.model = { provider: key, id: 'small-coder' }; other.model = { provider: key, id: 'big-coder' };
+      await say('one'); await say('two', [], other); assert.deepEqual(calls, ['load small-coder', 'load big-coder']);
+      engine.closeSession(other.id); total = 64e9; await say('three', [], other); assert.deepEqual(calls.slice(2), ['unload inst-2', 'unload inst-1', 'load big-coder']);
+      const e = await say('four'); assert.ok(!last(e, 'error')); assert.deepEqual(calls.slice(5), ['unload inst-2', 'load small-coder']);
+    }),
+    it('a chat at work keeps its local model; the other asks, and goes on by itself after', [['local', { kind: 'lmstudio' }]], {}, async ({ say, engine, list, thread, store }) => {
+      engine.memory = async () => ({ total: 64e9, free: 60e9 }); const key = `local:${list[0].id}`; const { calls } = list[0].server; const seen = [];
+      const chat = (id) => { const t = store.addThread(thread.projectId); t.model = { provider: key, id }; return t; }; thread.model = { provider: key, id: 'small-coder' };
+      const until = async (f) => { for (let i = 0; i < 80 && !f(); i += 1) await new Promise((r) => setTimeout(r, 50)); assert.ok(f()); };
+      engine.on('ask', ({ id, ask }) => seen.push({ id, ask })); const busy = say('STALL'); await until(() => engine.sessions.has(thread.id));
+      const b = chat('big-coder'); const p = say('two', [], b); await until(() => seen.length === 1); assert.ok(seen[0].ask.wait); assert.match(seen[0].ask.text, /still working with Small Coder/); assert.deepEqual(calls, ['load small-coder']);
+      engine.stop(thread.id); await busy; assert.match(last(await p, 'assistant').text, /says hi/); assert.equal(engine.asks.size, 0); assert.deepEqual(calls, ['load small-coder', 'unload inst-1', 'load big-coder']);
+      const again = say('STALL', [], b); await until(() => engine.running.has(b.id)); const c = say('no', []); await until(() => seen.length === 2); engine.answer(seen[1].id, { decision: 'deny' }); assert.equal(last(await c, 'notice').text, 'Stopped.'); assert.equal(calls.length, 3);
+      const d = say('anyway'); await until(() => seen.length === 3); engine.answer(seen[2].id, { decision: 'allow' }); assert.ok(last(await d, 'assistant')); assert.deepEqual(calls.slice(3), ['load small-coder']);
+      engine.stop(b.id); await again;
+    }),
     it('stop keeps the partial reply', [['claude', A]], {}, async ({ say, engine, thread }) => {
       const p = say('STALL'); setTimeout(() => engine.stop(thread.id), 700); const e = await p;
       assert.equal(last(e, 'assistant').text, 'half a rep'); assert.equal(last(e, 'notice').text, 'Stopped.');

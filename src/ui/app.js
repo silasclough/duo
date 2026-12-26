@@ -170,7 +170,7 @@ function delta(m) {
 }
 function askView({ id, ask }) {
   const answer = (a) => call('answer', id, a); const from = ask.from ? h('div.small.dim', {}, ask.from) : null;
-  if (ask.type === 'switch') return h('div.ask', {}, h('b', {}, ask.text), h('span', {}, `Carry on with ${ask.to} using ${ask.model}?`, ask.note ? h('div.small.dim', {}, ask.note) : null), h('div.row', {}, h('button.primary', { onclick: () => answer({ decision: 'allow' }) }, 'Switch and continue'), h('button.line', { onclick: () => answer({ decision: 'deny' }) }, ask.other ? `Skip to ${ask.other}` : 'Stop here')));
+  if (ask.type === 'switch') return h('div.ask', {}, h('b', {}, ask.text), h('span', {}, ask.wait ? `Load ${ask.model} now anyway?` : `Carry on with ${ask.to} using ${ask.model}?`, ask.note ? h('div.small.dim', {}, ask.note) : null), h('div.row', {}, h('button.primary', { onclick: () => answer({ decision: 'allow' }) }, ask.wait ? 'Load it anyway' : 'Switch and continue'), h('button.line', { onclick: () => answer({ decision: 'deny' }) }, ask.other ? `Skip to ${ask.other}` : 'Stop here')));
   if (ask.type === 'plan') return h('div.ask', {}, from, h('b', {}, 'Plan ready'), h('div.scroll', {}, md(ask.plan)), h('div.row', {}, h('button.primary', { onclick: () => { call('setThread', cur, { mode: 'edits' }); answer({ decision: 'allow' }); } }, 'Approve and start'), h('button.line', { onclick: () => answer({ decision: 'deny', message: 'Keep planning. Ask me what to change.' }) }, 'Keep planning')));
   if (ask.type === 'question') {
     const picks = {}; const other = {};

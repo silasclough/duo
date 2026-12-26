@@ -10,7 +10,8 @@ const { newId, used } = require('./store');
 const { ClaudeSession, isAgent } = require('./claude');
 const { CodexSession } = require('./codex');
 const { route, modelFor, describeModel, modelKey, isLocal } = require('./router');
-const { explain } = require('./local');
+const { explain, isHere } = require('./local');
+const { memory, fits } = require('./memory');
 const { mergeClaudeLive, blockedBy, usedNow, planSize } = require('./usage');
 const { reachable } = require('./network');
 const { buildPrompt, CONTINUE_SAME, CONTINUE_DROPPED } = require('./handoff');
@@ -31,6 +32,8 @@ class Engine extends EventEmitter {
     super();
     Object.assign(this, { store, accounts, nodeBin });
     this.reachable = reachable;
+    this.memory = memory;
+    this.loading = Promise.resolve(); // local models load one after another, so each can see what the last one took
     this.recheck = 3000; // ms between looks while the connection is down
     this.longest = 5 * 60 * 1000; // then try anyway, in case only a proxy can reach the provider
     this.sessions = new Map(); // chat id -> { session, sig, accountId, timer }
@@ -203,7 +206,7 @@ class Engine extends EventEmitter {
     const names = r.passed.map((w) => w.account.name);
     const list = this.store.data.models[modelKey(account)] || [];
     const m = list.find((x) => x.id === model) || list.find((x) => x.isDefault);
-    const here = account.provider === 'local' && /^https?:\/\/(localhost|127\.|\[::1\])/.test(account.url);
+    const here = account.provider === 'local' && isHere(account);
     const note = here && m && !m.loaded && m.size ? `It loads about ${Math.round(m.size / 1e9)} GB into this Mac’s memory.` : '';
     this.status(threadId, 'Waiting for you');
     return new Promise((ok) => {
@@ -231,13 +234,72 @@ class Engine extends EventEmitter {
   }
 
   // A local model has to be loaded first. Which model "the default" means is settled here too.
-  async loadLocal(threadId, account, model) {
+  // `halt` says whether the chat was stopped meanwhile. An agent has nobody to ask, so it does not wait (`waits`).
+  async loadLocal(threadId, account, model, halt = () => false, waits = true) {
     if (account.provider !== 'local') return null;
     const l = this.store.data.models[modelKey(account)] || [];
     const m = l.find((x) => x.id === model) || l.find((x) => x.isDefault);
     if (!m) throw new Error(`${account.name} has no models that can use tools.`);
-    if (!m.loaded) this.status(threadId, `${account.name} is loading ${m.name}…`);
-    return { id: m.id, ...await this.accounts.useLocal(account, m.id) };
+    let force = !waits;
+    for (;;) {
+      if (halt()) return null;
+      let free; const before = this.loading; this.loading = new Promise((ok) => { free = ok; }); // one at a time
+      let busy;
+      try {
+        await before;
+        if (halt()) return null;
+        busy = this.accounts.loaded.has(`${account.id} ${m.id}`) ? null : await this.makeRoom(account, m, threadId);
+        if (halt()) return null;
+        if (!busy || force) {
+          if (!this.isLoaded(account, m.id)) this.status(threadId, `${account.name} is loading ${m.name}…`);
+          const l = await this.accounts.useLocal(account, m.id);
+          this.accounts.check(account.id).catch(() => {}); // the menu says which model is loaded
+          return { id: m.id, ...l };
+        }
+      } finally { free(); }
+      if (!await this.waitForRoom(threadId, account, m, busy, halt)) return null;
+      force = busy.anyway;
+    }
+  }
+  isLoaded(account, id) { const m = (this.store.data.models[modelKey(account)] || []).find((x) => x.id === id); return !!(m && m.loaded); }
+  // Which chats have this local model open. Null while an agent uses it, or a chat is working.
+  idleUsers(key, uses) {
+    const l = [...this.sessions].filter(([, s]) => s.local && s.local.key === key);
+    return l.length === uses && l.every(([id, s]) => !this.running.has(id) && !(s.session.agents && s.session.agents.size)) ? l.map(([id]) => id) : null;
+  }
+  // Sees to it that a model fits in this Mac's memory. First what is already leaving has to be gone, then quiet chats
+  // give up theirs. Models that Duo did not load are never touched. Returns what is in the way when that is not enough.
+  async makeRoom(account, m, threadId) {
+    for (;;) {
+      if (this.accounts.leaving.size) { this.status(threadId, 'Freeing memory…'); await Promise.all(this.accounts.leaving); }
+      if (!isHere(account)) return null;
+      const servers = this.store.data.accounts.filter((a) => a.provider === 'local' && a.signedIn && isHere(a));
+      await Promise.all(servers.map((a) => this.accounts.check(a.id)));
+      if (this.isLoaded(account, m.id)) return null;
+      const taken = servers.flatMap((a) => this.store.data.models[modelKey(a)] || []).reduce((n, x) => n + (x.loaded && x.size ? x.size : 0), 0);
+      if (fits(m.size, taken, await this.memory())) return null;
+      const ours = [...this.accounts.loaded].filter(([, l]) => l.instance && isHere(l.account)); // oldest first
+      const quiet = ours.map(([key, l]) => this.idleUsers(key, l.uses)).find(Boolean);
+      if (!quiet) return ours.length ? { key: ours[0][0], ...ours[0][1] } : null; // nothing of ours to clear: the server decides
+      for (const id of quiet) this.closeSession(id);
+    }
+  }
+  // Another chat is using the memory. It is never cut off: this one goes on when that is done, or when the user says so.
+  waitForRoom(threadId, account, m, busy, halt) {
+    const [id] = [...this.sessions].find(([, s]) => s.local && s.local.key === busy.key) || [];
+    const other = id && this.store.thread(id); const model = this.modelName(busy.account, busy.model);
+    this.status(threadId, 'Waiting for memory');
+    return new Promise((ok) => {
+      let ask; let timer;
+      const end = (go) => { clearInterval(timer); this.dropAsk(ask); ok(go); };
+      timer = setInterval(() => {
+        const l = this.accounts.loaded.get(busy.key);
+        if (halt()) end(false); else if (!l || this.idleUsers(busy.key, l.uses)) end(true);
+      }, 300);
+      ask = this.ask(threadId, { type: 'switch', wait: true, text: `${other ? `“${other.title}”` : 'Another chat'} is still working with ${model}. Both models may not fit in memory.`, to: account.name, model: m.name, note: 'This chat goes on by itself when that one is done.', other: null }, (a) => {
+        if (a.decision === 'deny') { end(false); this.stop(threadId); } else { busy.anyway = true; end(true); }
+      });
+    });
   }
 
   // Sends one prompt and records what comes back through `sink`. Resolves when the reply ends.
@@ -501,7 +563,7 @@ class Engine extends EventEmitter {
       let live = this.sessions.get(id);
       if (live && (live.sig !== sig || live.session.closed)) { this.closeSession(id); live = null; }
       if (!live) {
-        const loading = this.loadLocal(id, account, model);
+        const loading = this.loadLocal(id, account, model, () => run.stopped);
         const local = await Promise.race([loading, new Promise((ok) => { run.cancelAsk = () => ok(null); })]);
         if (run.stopped) { loading.then((l) => l && l.done(), () => {}); this.push(id, { type: 'notice', text: 'Stopped.' }); return; }
         live = { sig, local, model, accountId: account.id, session: this.open({ account, project, env: local && local.env, model: local ? local.id : model, effort: thread.effort, mode: thread.mode, resume: leg && leg.id, copy: !!(leg && leg.copy), helpers, threadId: id, lead: true }) };
@@ -670,7 +732,7 @@ class Engine extends EventEmitter {
       const { account, model: m } = r.pick;
       Object.assign(card, { model: this.modelName(account, m), account: account.name, provider: account.provider });
       this.touch(thread.id, card);
-      const local = await this.loadLocal(thread.id, account, m).catch((e) => { card.status = 'error'; card.text = e.message; this.touch(thread.id, card); throw e; });
+      const local = await this.loadLocal(thread.id, account, m, () => run.stopped || ended(), false).catch((e) => { card.status = 'error'; card.text = e.message; this.touch(thread.id, card); throw e; });
       if (run.stopped || ended()) { if (local) local.done(); continue; } // stopped while the model was loading
       const session = this.open({ account, project, env: local && local.env, model: local ? local.id : m, effort: 'default', mode, threadId: thread.id });
       session.on('error', () => {});

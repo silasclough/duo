@@ -114,3 +114,9 @@ test('voice stays quiet after being talked over or skipped', () => {
   x = start(); x.d('a', 'One is here. '); x.v.hush(); x.entry({ id: 'e', type: 'assistant', streamId: 'a', text: 'One is here. Two is here.' }); x.d('b', 'Next reply. '); assert.deepEqual(x.said, ['One is here.', 'Next reply.']);
   x = start(); x.d('a', 'One is here. '); x.v.helper({ type: 'interrupted' }); x.v.helper({ type: 'partial', text: '' }); x.d('b', 'It was only a cough. '); assert.deepEqual(x.said, ['One is here.', 'It was only a cough.']);
 });
+
+test('memory: what macOS can hand out, and whether a model fits', () => {
+  const { parse, fits } = require('../src/core/memory');
+  assert.equal(parse('Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free:      100.\nPages active:     5.\nPages purgeable:   10.\nFile-backed pages:   50.\n'), 160 * 16384); assert.equal(parse(''), null);
+  assert.equal(fits(8e9, 0, { total: 64e9, free: 30e9 }), true); assert.equal(fits(8e9, 0, { total: 64e9, free: 9e9 }), false); assert.equal(fits(20e9, 36e9, { total: 64e9, free: 60e9 }), false); assert.equal(fits(null, 60e9, { total: 64e9, free: 1 }), true); assert.equal(fits(8e9, 0, { total: 64e9, free: null }), true);
+});

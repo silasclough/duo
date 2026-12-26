@@ -22,7 +22,8 @@ class Accounts extends EventEmitter {
     this.servers = new Map();
     this.login = null;
     this.checking = new Map();
-    this.loaded = new Map(); // local models Duo loaded: key -> { account, instance, uses }
+    this.loaded = new Map(); // local models in use by Duo: key -> { account, model, instance, uses }
+    this.leaving = new Set(); // models on their way out of memory
     this.workdir = path.join(store.root, 'empty');
     fs.mkdirSync(this.workdir, { recursive: true });
     // Catches the sign-in link so the user can choose which browser window opens it.
@@ -69,7 +70,7 @@ class Accounts extends EventEmitter {
     const key = `${account.id} ${model}`;
     let l = this.loaded.get(key);
     if (!l) {
-      l = { account, uses: 0, ready: local.prepare(account, model) };
+      l = { account, model, uses: 0, ready: local.prepare(account, model) };
       this.loaded.set(key, l);
     }
     l.uses += 1;
@@ -79,9 +80,11 @@ class Accounts extends EventEmitter {
       over = true; l.uses -= 1;
       if (l.uses || this.loaded.get(key) !== l) return;
       this.loaded.delete(key);
-      if (l.instance) local.unload(account, l.instance);
+      if (!l.instance) return;
+      const gone = local.unload(account, l.instance).then(() => { this.leaving.delete(gone); if (!this.closed) return this.check(account.id); return null; }).catch(() => {});
+      this.leaving.add(gone);
     };
-    try { const r = await l.ready; l.instance = r.instance; return { context: r.context, env: local.env(account, model, r.context), done }; } catch (e) { done(); throw e; }
+    try { const r = await l.ready; l.instance = r.instance; return { context: r.context, env: local.env(account, model, r.context), key, done }; } catch (e) { done(); throw e; }
   }
 
   server(account) {
@@ -217,6 +220,7 @@ class Accounts extends EventEmitter {
     return a.dir;
   }
   close() {
+    this.closed = true;
     if (this.login && this.login.proc) this.login.proc.kill();
     for (const s of this.servers.values()) s.kill();
   }

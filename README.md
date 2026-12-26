@@ -17,6 +17,8 @@ Voice mode (`native/voice.swift`, `src/core/voice.js`, `src/core/spoken.js`, `sr
 
 Agents (`src/ui/agents.js`): one page for Duo's agents and the ones Claude starts itself. Claude's own can outlast a reply; `watch` and `wake` in `engine.js` follow them and show the answer Claude gives when one reports back.
 
+Local models load one at a time (`makeRoom` in `src/core/engine.js`): Duo waits until a model it unloads is gone, checks whether the next one fits (`src/core/memory.js`), and if not, unloads models of quiet chats. A chat at work is never cut off, and models Duo did not load are left alone.
+
 Local models search the web through `src/core/web-server.js`, which asks Exa's public search service (no account; it has a rate limit). Pages can be read without asking only if they came up in a search. Themes and fonts are in `src/ui/look.js` and at the end of `style.css`; sounds are in `src/ui/sounds.js` and `src/ui/sounds/`. The opening animation is `src/ui/splash.js`; `npx electron test/splash.js <folder>` checks it and saves a sheet of its frames.
 
 Browser (`src/browser.js`, `src/core/browser-server.js`, `src/ui/browser.js`): each chat has one page, which its assistant can open, read, click and type in without permission questions, and which the user sees in the Browser panel. Agents do not get it. Pages keep working while out of sight. It has its own sign-ins (`persist:browser`), opens only http and https, blocks downloads and page permissions, and leaves passwords (except on localhost) and file choosers to the user. In plan mode pages can only be opened and read.
