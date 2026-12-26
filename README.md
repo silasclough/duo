@@ -9,11 +9,21 @@ One Mac app for all your Claude and ChatGPT plans, plus local models from LM Stu
 - **Runs local models** too, and shows how many tokens per second they write.
 - **Chat and code**, with agents, a built-in browser, an iOS simulator, dictation, voice and a phone remote.
 
-Needs macOS 26 for dictation and voice, plus Claude Code or Codex for the plans you use. Duo is an independent project, not made or endorsed by Anthropic or OpenAI.
+## Install
+
+[Download Duo for Mac](https://github.com/silasclough/duo/releases/latest/download/Duo.dmg), open it and drag Duo to Applications. It needs a Mac with Apple silicon, and macOS 26 for dictation and voice.
+
+Duo works through the official tools, so install the ones for the plans you have: [Claude Code](https://code.claude.com/docs) for Claude and for local models, [Codex](https://developers.openai.com/codex) for ChatGPT. Then sign in to your accounts inside Duo.
+
+ Duo is an independent project, not made or endorsed by Anthropic or OpenAI.
+
+## License
+
+[GPL-3.0](LICENSE). The sounds in `src/ui/sounds` come from Pixabay and stay under the [Pixabay Content License](https://pixabay.com/service/license-summary/).
 
 ## For development
 
-- `npm start` runs it from source, `scripts/build-app.sh <folder>` builds and signs `Duo.app`.
+- `npm start` runs it from source, `scripts/build-app.sh <folder>` builds and signs `Duo.app`, `scripts/release.sh <folder>` makes the approved `Duo.dmg`.
 - `npm test` tests the engine with stand-ins. `npx electron test/window.js shots` clicks through the window. `npx electron test/browser.js shots` drives the built-in browser on a small test site. `npx electron test/pictures.js shots` checks inline pictures, videos and folded steps. `npx electron test/features.js shots` checks chats without a folder, waiting messages, agents, settings and themes. `node test/real-tools.js` and `node test/built-app.js <Duo.app>` check the real tools without using a plan.
 - Data: `~/Library/Application Support/Duo` (accounts, chats, settings). Claude accounts share `~/.claude/projects`, `CLAUDE.md`, skills, agents and commands, so any of them can resume a chat in full. ChatGPT accounts get a written handoff.
 - Instructions are links to the live `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`, never copies, and are checked before every chat (`prepareDir` in `src/core/tools.js`). Whoever has no file of their own reads the other's. ChatGPT and local models also get the index of what Claude Code remembered about the project.

@@ -3,6 +3,7 @@
   "productName": "Duo",
   "version": "0.1.0",
   "private": true,
+  "license": "GPL-3.0-only",
   "description": "All your Claude and ChatGPT plans in one coding app",
   "main": "src/main.js",
   "scripts": {

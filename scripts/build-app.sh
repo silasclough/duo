@@ -1,5 +1,6 @@
 #!/bin/bash
 # Builds and signs Duo.app. Usage: scripts/build-app.sh [output folder]
+# With DUO_RELEASE=1 the signature carries Apple's time stamp, which a download needs (see release.sh).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 OUT="${1:-dist.noindex}"; mkdir -p "$OUT"; APP="$OUT/Duo.app"; ID=com.silasclough.duo; V=$(node -p "require('./package.json').version")
@@ -22,13 +23,14 @@ R="$C/Resources/app"; mkdir -p "$R/node_modules/marked/lib" "$R/node_modules/dom
 cp -R src package.json "$R/"; cp node_modules/marked/lib/marked.umd.js "$R/node_modules/marked/lib/"; cp node_modules/marked/LICENSE* "$R/node_modules/marked/"; cp node_modules/dompurify/dist/purify.min.js "$R/node_modules/dompurify/dist/"; cp node_modules/dompurify/LICENSE "$R/node_modules/dompurify/"
 mkdir -p native/build; xcrun swiftc -O -parse-as-library -swift-version 5 -target arm64-apple-macos26.0 native/dictate.swift native/voice.swift -o native/build/dictate
 xcrun clang -O2 -fobjc-arc -arch arm64 -mmacosx-version-min=26.0 -framework AppKit -framework CoreImage -framework IOSurface -framework ImageIO native/simulator.m -o native/build/simulator; cp native/build/simulator "$C/MacOS/simulator"
+mkdir "$C/Resources/licenses"; cp LICENSE "$C/Resources/licenses/Duo.txt"; cp node_modules/electron/dist/LICENSE "$C/Resources/licenses/Electron.txt"; cp node_modules/electron/dist/LICENSES.chromium.html "$C/Resources/licenses/Chromium.html"
 cp native/build/dictate "$C/MacOS/dictate"; cp native/whisper.py native/parakeet.py native/speak.py "$R/src/core/"
 set_key "$I" NSMicrophoneUsageDescription mic
 $P -c "Set :NSMicrophoneUsageDescription Duo uses the microphone only while you dictate. Speech is turned into text on this Mac." "$I"
 find "$APP" -name '._*' -delete; xattr -cr "$APP"
-SIGN=${DUO_SIGN:-$(security find-identity -v -p codesigning | awk '/Developer ID Application/{print $2; exit}')}; SIGN=${SIGN:--}
-sign() { codesign --force --timestamp=none --options runtime --entitlements scripts/entitlements.plist -s "$SIGN" "$1"; }
+SIGN=${DUO_SIGN:-$(security find-identity -v -p codesigning | awk '/Developer ID Application/{print $2; exit}')}; SIGN=${SIGN:--}; STAMP=--timestamp=none; [ -z "${DUO_RELEASE:-}" ] || STAMP=--timestamp
+sign() { codesign --force $STAMP --options runtime --entitlements scripts/entitlements.plist -s "$SIGN" "$1"; }
 F="$C/Frameworks"; find "$F/Electron Framework.framework/Versions/A" -type f \( -name '*.dylib' -o -name chrome_crashpad_handler \) -print0 | while IFS= read -r -d '' f; do sign "$f"; done
 for f in "$F"/*.framework; do find "$f" -name ShipIt -type f -print0 | while IFS= read -r -d '' x; do sign "$x"; done; sign "$f"; done
 for f in "$F"/*.app; do sign "$f"; done
-sign "$C/MacOS/dictate"; codesign --force --timestamp=none --options runtime --entitlements scripts/simulator.plist -s "$SIGN" "$C/MacOS/simulator"; sign "$APP"; codesign --verify --deep --strict "$APP"; echo "Built $APP"
+sign "$C/MacOS/dictate"; codesign --force $STAMP --options runtime --entitlements scripts/simulator.plist -s "$SIGN" "$C/MacOS/simulator"; sign "$APP"; codesign --verify --deep --strict "$APP"; echo "Built $APP"
